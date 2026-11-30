@@ -15,6 +15,9 @@ def canon(name):
 def main():
  old=json.loads((ROOT/'nearby-supernovae.json').read_text())
  payload=json.loads((ROOT/'simbad-nearby.json').read_text())
+ status_path=ROOT/'simbad-status.json'
+ source_status=json.loads(status_path.read_text()) if status_path.exists() else {}
+ retrieved_at=source_status.get('retrievedAt') or payload.get('_echo',{}).get('retrievedAt') or datetime.fromtimestamp((ROOT/'simbad-nearby.json').stat().st_mtime,timezone.utc).isoformat()
  keys=[x['name'] for x in payload['metadata']]
  remote=[dict(zip(keys,x)) for x in payload['data']]
  current=list(old);names=collections.defaultdict(set)
@@ -49,7 +52,7 @@ def main():
   preferred=next((re.sub(r'\s+','',a) for a in aliases if re.match(r'^SN\s*\d{3,4}[A-Za-z]*$',a)),row['main_id'].strip())
   rawrefs=list(dict.fromkeys(str(x).strip() for x in [row.get('rvz_bibcode'),row.get('coo_bibcode')] if x))
   refs=[x for x in rawrefs if re.match(r'^\d{4}',x)]
-  sn={'name':preferred,'ra':ra,'dec':dec,'redshift':z,'redshifts':[{'value':z,'kind':'SIMBAD '+str(row.get('rvz_type') or 'unspecified')}],'redshift_kind':row.get('rvz_type'),'redshift_boundary_conflict':False,'aliases':aliases,'types':['SN'],'hosts':[],'discovery_dates':[],'coordinate_candidates':{'ra':[str(ra)],'dec':[str(dec)]},'references':refs,'reference_labels':rawrefs,'reference_urls':(['https://www.wis-tns.org/object/'+preferred.removeprefix('SN')] if 'url:TNS' in rawrefs and preferred.startswith('SN') else []),'catalogue_status':'classified','simbad_object_type':row['otype'],'classification_note':'SIMBAD classifies the object as a supernova (SN*); no spectroscopic subtype inferred.','provenance':{'catalogue':'SIMBAD','source_url':SOURCE,'record_name':row['main_id'],'query':QUERY,'retrieved_at':datetime.now(timezone.utc).isoformat(),'source_modified_at':None,'coordinate_bibcode':row.get('coo_bibcode'),'redshift_bibcode':row.get('rvz_bibcode'),'redshift_quality':row.get('rvz_qual'),'note':'Public SIMBAD TAP snapshot. Source modification timestamp unavailable; subtype, host and discovery date not inferred.'}}
+  sn={'name':preferred,'ra':ra,'dec':dec,'redshift':z,'redshifts':[{'value':z,'kind':'SIMBAD '+str(row.get('rvz_type') or 'unspecified')}],'redshift_kind':row.get('rvz_type'),'redshift_boundary_conflict':False,'aliases':aliases,'types':['SN'],'hosts':[],'discovery_dates':[],'coordinate_candidates':{'ra':[str(ra)],'dec':[str(dec)]},'references':refs,'reference_labels':rawrefs,'reference_urls':(['https://www.wis-tns.org/object/'+preferred.removeprefix('SN')] if 'url:TNS' in rawrefs and preferred.startswith('SN') else []),'catalogue_status':'classified','simbad_object_type':row['otype'],'classification_note':'SIMBAD classifies the object as a supernova (SN*); no spectroscopic subtype inferred.','provenance':{'catalogue':'SIMBAD','source_url':SOURCE,'record_name':row['main_id'],'query':QUERY,'retrieved_at':retrieved_at,'source_modified_at':None,'coordinate_bibcode':row.get('coo_bibcode'),'redshift_bibcode':row.get('rvz_bibcode'),'redshift_quality':row.get('rvz_qual'),'note':'Public SIMBAD TAP snapshot. Source modification timestamp unavailable; subtype, host and discovery date not inferred.'}}
   i=len(current);current.append(sn);added.append(sn)
   xyz=np.vstack([xyz,vec])
   for a in aliases:

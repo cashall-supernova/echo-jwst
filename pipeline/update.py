@@ -32,14 +32,15 @@ def now():return datetime.now(timezone.utc).isoformat().replace('+00:00','Z')
 def atomic(path,obj):
  path.parent.mkdir(parents=True,exist_ok=True);tmp=path.with_suffix('.tmp');tmp.write_text(json.dumps(obj,separators=(',',':'),allow_nan=False));tmp.replace(path)
 def http(method,url,**kwargs):
- for attempt in range(4):
+ attempts=kwargs.pop('attempts',4);timeout=kwargs.pop('timeout',120)
+ for attempt in range(attempts):
   try:
-   r=requests.request(method,url,timeout=kwargs.pop('timeout',120),**kwargs)
+   r=requests.request(method,url,timeout=timeout,**kwargs)
    if r.status_code in (429,500,502,503,504):
-    if attempt<3:time.sleep(min(15,2**attempt));continue
+    if attempt<attempts-1:time.sleep(min(15,2**attempt));continue
    r.raise_for_status();return r
   except requests.RequestException:
-   if attempt==3:raise
+   if attempt==attempts-1:raise
    time.sleep(2**attempt)
 
 def refresh(credentials=None,tns_catalog=None):
@@ -66,8 +67,8 @@ def refresh(credentials=None,tns_catalog=None):
   for i in contains(o['s_region'],positions):matches[rows[i]['name']].append(o)
  atomic(ROOT/'matches.json',dict(matches))
  query=(PROJECT/'pipeline/simbad-query.adql').read_text();(ROOT/'simbad-query.adql').write_text(query)
- payload=http('POST','https://simbad.cfa.harvard.edu/simbad/sim-tap/sync',data={'request':'doQuery','lang':'adql','format':'json','query':query}).json()
- atomic(ROOT/'simbad-nearby.json',payload)
+ from simbad_source import refresh as refresh_simbad
+ refresh_simbad(ROOT,query,atomic)
  import merge_simbad
  merge_simbad.main()
  import merge_tns
@@ -85,6 +86,12 @@ def build(previous=None):
  audit=json.loads((ROOT/'tns-audit.json').read_text())
  if audit['eligibleSn']!=audit['representedSn']:raise RuntimeError('Incomplete TNS representation')
  result={'version':1,'updatedAt':now(),'catalogueSource':'TNS + Open Supernova Catalog + SIMBAD; MAST JWST','catalogueNote':NOTE,'catalogueAudit':audit,'scanComplete':True,'scanned':len(rows),'total':len(rows),'schedule':(previous or {}).get('schedule',{'enabled':False,'time':''}),'errors':[],'objects':[]}
+ source_status=ROOT/'simbad-status.json'
+ if source_status.exists():
+  result['historicalCatalogueStatus']=json.loads(source_status.read_text())
+  if result['historicalCatalogueStatus']['status']=='cached':
+   date=result['historicalCatalogueStatus']['retrievedAt'][:10]
+   result['sourceWarnings']=[f'SIMBAD is temporarily unavailable. The historical supplement is retained from {date}; TNS and JWST were checked in this update.']
  for s in rows:
   types=s['types'];typ=types[0] if types else 'Candidate'
   # Keep the recorded subtype; an uncertain alternative does not unclassify a named SN.

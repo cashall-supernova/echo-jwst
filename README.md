@@ -37,7 +37,7 @@ Public output is validated with an explicit file allowlist. Every exported resou
 
 The updater downloads the daily TNS catalogue using locally stored bot access, checks public and restricted MAST metadata, generates/reuses image cutouts and colour previews, updates the all-redshift spectral catalogue, and refreshes HISS cross-links. Restricted images remain metadata-only until MAST confirms public access. It then encrypts the completed archive and publishes the generated site to `main:/docs`. Publication requires a local GitHub credential with access to the repository and Pages configuration; it is never uploaded to the site.
 
-The Mac schedule is installed separately after a verified publication and confirmation that the obsolete cloud task is paused. The website remains available when the Mac is asleep; new data wait for its next successful run. Inspect `local/github-status.json`, `local/github-publication.json` and `local/logs/` for local operation status. These files are ignored by Git.
+The Mac schedule is installed separately after a verified publication and confirmation that the obsolete cloud task is paused. It runs at 06:00 Hawaii time and checks for a missed daily update when the user logs in. A completed daily refresh is not repeated at login. The website remains available when the Mac is asleep or off; new data wait for its next successful run. Inspect `local/github-status.json`, `local/github-publication.json` and `local/logs/` for local operation status. These files are ignored by Git.
 
 Builds and the owned publication checkout live outside Documents, under
 `~/Library/Caches/edu.hawaii.echo` on macOS (`$XDG_CACHE_HOME/echo` or
@@ -90,3 +90,7 @@ SNDEC, the original position in CATRA / CATDEC, and provenance in SNPSRC /
 CATPSRC / POSSHIFT. The image page documents the adopted position and links its
 optical evidence. Recentring does not reset an image's first-seen date. Keep the
 private refinement file when moving the updater to another machine.
+
+If SIMBAD is unavailable, the updater retains the last valid historical supplement and its original retrieval date. A visible catalogue notice identifies this fallback. Fresh, validated TNS data and complete MAST queries remain required; an unavailable or invalid historical cache stops publication. SIMBAD is retried on every full update.
+
+Large calibrated-image metadata requests use a complete MAST observation-ID index followed by bounded ID-range batches. Every batch must return exactly the expected IDs, and the combined result must pass the row-count and uniqueness checks. This avoids both large-request timeouts and unstable offset pagination.

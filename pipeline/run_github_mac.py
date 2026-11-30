@@ -41,6 +41,13 @@ def main():
         except BlockingIOError:
             print('Another ECHO update is running; skipped.');return 0
         cache=LOCAL/'cache';cache.mkdir(exist_ok=True)
+        if args.scheduled and not args.export_only:
+            from mac_schedule import refresh_due
+            if not refresh_due(read(LOCAL/'github-publication.json').get('published_at'),
+                               read(cache/'snapshot.json').get('updatedAt'),
+                               read(cache/'spectra/snapshot.json').get('updatedAt')):
+                print('The latest daily ECHO refresh is already published; skipped.')
+                return 0
         os.environ['ECHO_WORK_DIR']=str(cache)
         logs=LOCAL/'logs';logs.mkdir(exist_ok=True)
         logpath=logs/('github-update-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'.log')

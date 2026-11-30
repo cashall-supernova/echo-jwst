@@ -16,7 +16,7 @@ def definition(hosting='sites'):
     return {'Label': LABEL, 'ProgramArguments': ['/usr/bin/caffeinate', '-i',
         str(PROJECT / '.venv/bin/python'), str(PROJECT / 'pipeline' / runner), '--publish', '--scheduled'],
         'WorkingDirectory': str(PROJECT), 'StartCalendarInterval': {'Hour': 6, 'Minute': 0},
-        'RunAtLoad': False, 'ProcessType': 'Background',
+        'RunAtLoad': hosting=='github', 'ProcessType': 'Background',
         'StandardOutPath': str(LOCAL / 'logs/scheduled.log'),
         'StandardErrorPath': str(LOCAL / 'logs/scheduled-errors.log')}
 
@@ -49,7 +49,7 @@ def main():
         from run_mac import save
         config['github_schedule_enabled']=True
         save(LOCAL/'config.json',config)
-    print('ECHO Mac schedule installed: daily at 06:00 Hawaii time.')
+    print('ECHO Mac schedule installed: daily at 06:00 Hawaii time'+(' with login catch-up.' if hosting=='github' else '.'))
 
 
 if __name__ == '__main__':

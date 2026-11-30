@@ -85,10 +85,11 @@ def validate_observations(result, rights):
 
 def fetch_observations(rights):
     filters = [{'paramName':'obs_collection','values':['JWST']},{'paramName':'dataproduct_type','values':['spectrum','cube']},{'paramName':'calib_level','values':[{'min':2,'max':3}]},{'paramName':'dataRights','values':[rights]}]
-    q = {'service':'Mast.Caom.Filtered','params':{'columns':COLUMNS,'filters':filters},'format':'json','pagesize':500000,'page':1,'timeout':60}
+    q = {'service':'Mast.Caom.Filtered','params':{'columns':COLUMNS,'filters':filters},'format':'json','pagesize':500000,'page':1,'timeout':10,'clearcache':True}
     deadline = time.monotonic() + 360
     while True:
         r = http('POST',MAST,data={'request':json.dumps(q)}).json()
+        q['clearcache'] = False
         if r.get('status') != 'EXECUTING' or time.monotonic() > deadline: break
         time.sleep(1)
     validate_observations(r,rights); r['fetchedAt'] = now()
@@ -129,7 +130,7 @@ def crossmatch(objects, archives):
     return matches, missing
 
 def fetch_products(obsid):
-    q={'service':'Mast.Caom.Products','params':{'obsid':str(obsid)},'format':'json','pagesize':500000,'page':1}
+    q={'service':'Mast.Caom.Products','params':{'obsid':str(obsid)},'format':'json','pagesize':500000,'page':1,'clearcache':True}
     r=http('POST',MAST,data={'request':json.dumps(q)}).json()
     if r.get('status')!='COMPLETE': raise RuntimeError('Spectral product listing failed')
     rows=r.get('data',[]); p=r.get('paging',{})
