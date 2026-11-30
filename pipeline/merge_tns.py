@@ -1,7 +1,7 @@
-"""Merge the daily official TNS bulk snapshot, then rematch every coordinate.
+"""Index every classified TNS SN before matching JWST, regardless of redshift.
 
-TNS includes modern classified SNe, not a complete historical census. Unknown
-redshifts cannot establish eligibility; earlier documented redshifts are retained.
+Nearby membership is a separate, sourced display selection. Missing TNS values
+remain null; historical redshifts and host evidence are retained separately.
 """
 import collections
 import csv
@@ -13,7 +13,7 @@ import re
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from geometry import unit, contains, ALL_IMAGING
+from geometry import unit, FootprintMatcher, ALL_IMAGING
 
 ROOT = Path(os.environ.get('ECHO_WORK_DIR', str(Path(__file__).resolve().parent.parent / 'work')))
 
@@ -63,7 +63,8 @@ def merge(historical, tns_rows, timestamp):
              'totalTnsRows': len(tns_rows), 'classifiedSn': 0, 'unknownRedshift': 0,
              'eligibleSn': 0, 'representedSn': 0, 'added': 0, 'updated': 0,
              'mergedHistoricalDuplicates': 0, 'removedByTnsRedshift': 0,
-             'coordinateChangesOver1Arcsec': 0}
+             'coordinateChangesOver1Arcsec': 0, 'selectionVersion': 2,
+             'indexedTnsSn': 0, 'nearbyReportedSn': 0, 'missingCoordinates': []}
     changes = []
     eligible = []
     owners = collections.defaultdict(set)
@@ -85,16 +86,12 @@ def merge(historical, tns_rows, timestamp):
         z = number(tns['redshift'])
         if z is None:
             audit['unknownRedshift'] += 1
-            continue
-        if not -1 < z < 0.02:
-            for i in matches:
-                changes.append({'name': current[i]['name'], 'tnsName': designation, 'reason': 'TNS redshift outside selection', 'redshift': z})
-                current[i] = None
-                audit['removedByTnsRedshift'] += 1
-            continue
+        elif -1 < z < 0.02:
+            audit['nearbyReportedSn'] += 1
         ra, dec = number(tns['ra']), number(tns['declination'])
         if ra is None or dec is None or not 0 <= ra < 360 or not -90 <= dec <= 90:
-            raise ValueError('Eligible TNS SN has invalid coordinates: ' + designation)
+            audit['missingCoordinates'].append(designation)
+            continue
         audit['eligibleSn'] += 1
         eligible.append(designation)
         prior = [current[i] for i in matches]
@@ -103,6 +100,10 @@ def merge(historical, tns_rows, timestamp):
             if row.get('provenance', {}).get('catalogue') == 'TNS' and identity(row['name']) != identity(designation):
                 raise ValueError('Ambiguous TNS identity: ' + designation + ' / ' + row['name'])
         previous = prior[0] if prior else {}
+        historical_z = previous.get('historical_redshift')
+        if z is None and number(previous.get('redshift')) is not None and previous.get('provenance', {}).get('catalogue') != 'TNS':
+            historical_z = {'redshift': previous['redshift'], 'source': previous.get('provenance', {}).get('catalogue', 'Historical catalogue'),
+                'references': previous.get('references', []), 'sourceUrl': previous.get('provenance', {}).get('source_url', 'https://github.com/astrocatalogs/supernovae')}
         for row in prior:
             aliases.extend([row['name'], *row['aliases']])
             dot = float(unit([ra], [dec])[0] @ unit([row['ra']], [row['dec']])[0])
@@ -116,7 +117,7 @@ def merge(historical, tns_rows, timestamp):
         source_url = 'https://www.wis-tns.org/object/' + tns['name']
         row = {**previous, 'name': designation, 'aliases': list(dict.fromkeys(aliases)), 'ra': ra, 'dec': dec,
                'redshift': z, 'redshift_kind': 'TNS reported redshift',
-               'redshifts': [{'value': z, 'kind': 'TNS reported redshift'}, *previous.get('redshifts', [])],
+               'redshifts': ([{'value': z, 'kind': 'TNS reported redshift'}] if z is not None else []) + previous.get('redshifts', []),
                'redshift_boundary_conflict': previous.get('redshift_boundary_conflict', False),
                'types': [tns['type'].removeprefix('SN ').strip() or 'SN'],
                'hosts': previous.get('hosts', []), 'discovery_dates': [tns['discoverydate']] if tns.get('discoverydate') else previous.get('discovery_dates', []),
@@ -124,6 +125,7 @@ def merge(historical, tns_rows, timestamp):
                'provenance': {'catalogue': 'TNS', 'source_url': source_url, 'snapshot_at': timestamp,
                               'source_modified_at': tns.get('lastmodified'), 'objid': tns.get('objid')}}
         row.pop('astrometry', None)  # Fresh TNS coordinates must revalidate any refinement.
+        if historical_z:row['historical_redshift'] = historical_z
         if prior:
             i = matches[0]
             current[i] = row
@@ -143,22 +145,26 @@ def merge(historical, tns_rows, timestamp):
     if missing:
         raise ValueError('Eligible TNS SNe lost during merge: ' + ', '.join(missing[:10]))
     audit['representedSn'] = len(eligible)
+    audit['indexedTnsSn'] = len(eligible)
     audit['indexedObjects'] = len(current)
-    audit['unknownRedshiftNote'] = 'TNS classified SNe without a finite bulk-catalogue redshift; some may be retained through historical redshifts. No distances inferred.'
+    audit['unknownRedshiftNote'] = 'Every classified TNS SN with valid coordinates is indexed, including null redshifts. Documented host evidence is stored separately; no redshift is invented.'
     return current, audit, changes
 
 
 def main(path):
     timestamp, tns = read_snapshot(path)
     rows, audit, changes = merge(json.loads((ROOT / 'nearby-current.json').read_text()), tns, timestamp)
+    from host_distances import apply_host_evidence
+    apply_host_evidence(rows, ROOT)
     from positions import apply_refinements
     apply_refinements(rows)
     positions = unit([s['ra'] for s in rows], [s['dec'] for s in rows])
+    matcher = FootprintMatcher(positions)
     matches = collections.defaultdict(list)
     for obs in json.loads((ROOT / 'all-jwst-mast.json').read_text())['data']:
         if obs['instrument_name'] not in ALL_IMAGING or not re.search(r'_(i2d|cal)\.fits$', obs.get('dataURL') or ''):
             continue
-        for i in contains(obs['s_region'], positions):
+        for i in matcher.contains(obs['s_region']):
             matches[rows[i]['name']].append(obs)
     for name, value in [('nearby-current.json', rows), ('matches-current.json', dict(matches)), ('tns-audit.json', audit), ('tns-changes.json', changes)]:
         path_out = ROOT / name

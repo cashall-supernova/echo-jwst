@@ -33,9 +33,29 @@ class TnsTests(unittest.TestCase):
                   record('2026c', redshift='NaN'), record('2026d', redshift='-0.001'),
                   record('2026e', name_prefix='AT')]
         rows, audit, _ = merge([historical('SN2026a')], inputs, '2026-10-29T00:00:00Z')
-        self.assertEqual([r['name'] for r in rows], ['SN2026d'])
+        self.assertEqual([r['name'] for r in rows], ['SN2026a', 'SN2026b', 'SN2026c', 'SN2026d'])
+        self.assertEqual([r['redshift'] for r in rows], [.02, None, None, -.001])
         self.assertEqual(audit['unknownRedshift'], 2)
-        self.assertEqual(audit['removedByTnsRedshift'], 1)
+        self.assertEqual(audit['removedByTnsRedshift'], 0)
+        self.assertEqual(audit['indexedTnsSn'], 4)
+        self.assertEqual(audit['nearbyReportedSn'], 1)
+
+    def test_high_redshift_and_missing_redshift_are_searched(self):
+        rows, audit, _ = merge([], [record('2023adta', redshift='2.83'), record('2020acli', redshift='')], '2026-11-30T00:00:00Z')
+        self.assertEqual({r['name'] for r in rows}, {'SN2023adta', 'SN2020acli'})
+        self.assertEqual(audit['representedSn'], 2)
+        self.assertEqual(audit['nearbyReportedSn'], 0)
+
+    def test_blank_tns_redshift_retains_separate_historical_evidence(self):
+        old=historical('SN2016adj');old['provenance']={'catalogue':'Open Supernova Catalog'}
+        rows, _, _ = merge([old], [record('2016adj', redshift='')], '2026-11-30T00:00:00Z')
+        self.assertIsNone(rows[0]['redshift'])
+        self.assertEqual(rows[0]['historical_redshift']['redshift'],old['redshift'])
+
+    def test_invalid_coordinates_are_explicitly_audited(self):
+        rows, audit, _=merge([], [record('2026a',ra='')], '2026-11-30T00:00:00Z')
+        self.assertEqual(rows, [])
+        self.assertEqual(audit['missingCoordinates'], ['SN2026a'])
 
     def test_survey_alias_deduplicates_and_other_historical_survives(self):
         rows, audit, _ = merge([historical('SN1987A'), historical('AT2025aico'), historical('ZTF25ackyfnb')], [record()], '2026-10-29T00:00:00Z')

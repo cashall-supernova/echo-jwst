@@ -19,7 +19,32 @@ from sync_cross_links import read_hiss
 from github_workspace import workspace_root
 
 ITERATIONS = 600000
-MAX_SITE_BYTES = 950_000_000  # leave room below GitHub Pages' 1 GB cap
+MAX_SITE_BYTES = 970_000_000  # retain 30 MB headroom below GitHub Pages' 1 GB cap
+FITS_PACK_MAGIC = b'ECHO-FITS-SHUFFLE4\0'
+
+
+def pack_fits(raw):
+    """Lossless byte planes improve gzip compression of big-endian float32 FITS.
+
+    The complete original file, including headers, checksums and padding, is
+    restored after decryption. No pixel rounding or FITS rewrite is performed.
+    """
+    if not raw.startswith(b'SIMPLE') or len(raw) % 4:
+        return raw
+    return FITS_PACK_MAGIC + len(raw).to_bytes(4, 'big') + b''.join(raw[i::4] for i in range(4))
+
+
+def unpack_fits(raw):
+    if not raw.startswith(FITS_PACK_MAGIC):
+        return raw  # backward-compatible legacy payload
+    start = len(FITS_PACK_MAGIC) + 4
+    size = int.from_bytes(raw[len(FITS_PACK_MAGIC):start], 'big')
+    if len(raw) < start or size % 4 or len(raw) - start != size:
+        raise ValueError('Invalid packed FITS payload')
+    payload = raw[start:]; output = bytearray(size); stride = size // 4
+    for i in range(4):
+        output[i::4] = payload[i * stride:(i + 1) * stride]
+    return bytes(output)
 
 
 def compact(value):
@@ -42,7 +67,8 @@ def derive(username, password):
 
 
 def seal(raw, path, key):
-    compressed = gzip.compress(raw, compresslevel=6, mtime=0)
+    is_fits = path.endswith('.fits')
+    compressed = gzip.compress(pack_fits(raw) if is_fits else raw, compresslevel=9 if is_fits else 6, mtime=0)
     # An unchanged path + compressed plaintext produces the same ciphertext.
     # The secret-key HMAC nonce changes whenever either input changes; this
     # avoids rewriting every asset in Git for an unchanged daily publication.
@@ -53,7 +79,7 @@ def seal(raw, path, key):
 def unseal(raw, path, key):
     if raw[:4] != b'ECHO':
         raise ValueError('Invalid encrypted archive')
-    return gzip.decompress(AESGCM(key).decrypt(raw[4:16], raw[16:], path.encode()))
+    return unpack_fits(gzip.decompress(AESGCM(key).decrypt(raw[4:16], raw[16:], path.encode())))
 
 
 def files_for(catalogs, cache):
@@ -81,6 +107,11 @@ def validate_catalogs(catalogs):
     audit = c['catalogueAudit']
     if not c['scanComplete'] or audit['eligibleSn'] != audit['representedSn'] or c['total'] != len(c['objects']):
         raise ValueError('Incomplete imaging catalogue; publication stopped')
+    if audit.get('selectionVersion') == 2:
+        if audit['classifiedSn'] != audit['indexedTnsSn'] + len(audit['missingCoordinates']):
+            raise ValueError('Incomplete all-redshift TNS audit')
+        if c.get('unknownRedshiftAudit', {}).get('total') != audit['unknownRedshift']:
+            raise ValueError('Missing unknown-redshift audit entries')
     if not s['objects'] or s['audit']['readySpectra'] != sum(p['status'] == 'ready' for o in s['objects'] for p in o['spectra']):
         raise ValueError('Incomplete spectral catalogue; publication stopped')
 

@@ -78,7 +78,7 @@ def stage_source(checkout):
             target = checkout / name
             target.parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(file,target)
-    for name in ['vite.github.config.ts','postcss.config.mjs','tsconfig.json','public/favicon.svg','GITHUB_PAGES.md']:
+    for name in ['vite.github.config.ts','postcss.config.mjs','tsconfig.json','public/favicon.svg','GITHUB_PAGES.md','data/host-distances.json']:
         target = checkout / name
         target.parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(PROJECT / name,target)

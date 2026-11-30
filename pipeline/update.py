@@ -26,7 +26,7 @@ ROOT=Path(os.environ.get('ECHO_WORK_DIR',str(PROJECT/'work')))
 MAST='https://mast.stsci.edu/api/v0/invoke'
 DOWNLOAD='https://mast.stsci.edu/api/v0.1/Download/file/?uri='
 OSC='https://raw.githubusercontent.com/astrocatalogs/supernovae/master/output/catalog.json'
-NOTE='Daily official TNS bulk catalogue of classified SNe with reported z < 0.02, merged by designation and aliases with the historical Open Supernova Catalog and SIMBAD. Unknown redshifts and unreported events prevent a complete nearby census. Public JWST NIRCam/MIRI/NIRISS level-3 imaging is supplemented by calibrated level-2 images where date/filter coverage is missing. Coverage is not a confirmed SN detection.'
+NOTE='Every classified TNS SN with valid coordinates is matched to JWST before any redshift selection, including unknown redshifts, alongside the historical nearby Open Supernova Catalog and SIMBAD supplement. The default nearby view uses reported z < 0.02 or separately documented host evidence when the SN redshift is missing. Unknown distances remain searchable. Public JWST NIRCam/MIRI/NIRISS level-3 imaging is supplemented by calibrated level-2 images where date/filter coverage is missing. Coverage is not a confirmed SN detection.'
 
 def now():return datetime.now(timezone.utc).isoformat().replace('+00:00','Z')
 def atomic(path,obj):
@@ -50,7 +50,9 @@ def refresh(credentials=None,tns_catalog=None):
   response=http('GET',credentials['site'].rstrip('/')+'/api/sources/tns',headers=site_headers(credentials['token'],credentials.get('updater_token')))
   tns_catalog=ROOT/'tns-public.zip';tns_catalog.write_bytes(response.content)
  from merge_tns import read_snapshot
- read_snapshot(tns_catalog) # Validate freshness before doing any archive work.
+ _,tns_rows=read_snapshot(tns_catalog) # Validate freshness before doing any archive work.
+ from host_distances import refresh_metadata
+ refresh_metadata(ROOT,tns_rows)
  atomic(ROOT/'catalog.json',http('GET',OSC).json())
  os.environ['ECHO_WORK_DIR']=str(ROOT)
  import normalize
@@ -98,6 +100,9 @@ def build(previous=None):
   if not types:typ='Candidate'
   sn={'name':s['name'],'aliases':s['aliases'],'ra':s['ra'],'dec':s['dec'],'z':s['redshift'],'zKind':str(s.get('redshift_kind') or s.get('provenance',{}).get('catalogue','Catalogue value')),'type':typ,'host':'; '.join(s['hosts'][:2]),'discovery':s['discovery_dates'][0].replace('/','-') if s['discovery_dates'] else '', 'references':s['references'],'conflict':bool(s.get('redshift_boundary_conflict')),'checked':True,'observations':[],'source':s.get('provenance',{}).get('catalogue')}
   sn['referenceUrls']=s.get('reference_urls',[])
+  if s.get('distance_evidence'):sn['distanceEvidence']=s['distance_evidence']
+  if s.get('classification_note'):sn['classificationNote']=s['classification_note']
+  sn['hostLookupStatus']=s.get('host_lookup_status','not-checked')
   if s.get('astrometry'):sn['astrometry']=s['astrometry']
   seen=set()
   for o in matches.get(s['name'],[]):
@@ -182,7 +187,7 @@ def ingest(site,token,payload):
 def upload_asset(site,token,file):
  return ingest(site,token,{'action':'asset','file':file.name,'base64':base64.b64encode(file.read_bytes()).decode()})
 def main():
- p=argparse.ArgumentParser();p.add_argument('--refresh',action='store_true');p.add_argument('--tns-catalog',type=Path);p.add_argument('--publish',action='store_true');p.add_argument('--limit',type=int,default=0);p.add_argument('--workers',type=int,default=6);p.add_argument('--local-preview',action='store_true');args=p.parse_args()
+ p=argparse.ArgumentParser();p.add_argument('--refresh',action='store_true');p.add_argument('--rematch',action='store_true',help='Rematch the full catalogue against validated cached archive indexes');p.add_argument('--tns-catalog',type=Path);p.add_argument('--publish',action='store_true');p.add_argument('--limit',type=int,default=0);p.add_argument('--workers',type=int,default=6);p.add_argument('--local-preview',action='store_true');args=p.parse_args()
  ROOT.mkdir(parents=True,exist_ok=True);credentials=None;previous=None
  if args.publish:
   credentials=json.loads(sys.stdin.readline());site=credentials['site'];token=credentials['token']
@@ -190,6 +195,16 @@ def main():
   previous=http('GET',site.rstrip('/')+'/api/catalog',headers=site_headers(token)).json()
  elif (ROOT/'snapshot.json').exists():previous=json.loads((ROOT/'snapshot.json').read_text())
  if args.refresh:refresh(credentials,args.tns_catalog)
+ elif args.rematch:
+  from merge_tns import main as merge_tns_main
+  from mast_index import validate
+  from supplement_cal2 import main as supplement_main
+  for filename in ['all-jwst-mast.json','all-cal2-mast.json','exclusive-level2-mast.json','exclusive-level3-mast.json']:
+   payload=json.loads((ROOT/filename).read_text());validate(payload,allow_empty=filename.startswith('exclusive'))
+   fetched=datetime.fromisoformat(payload['fetchedAt'].replace('Z','+00:00'))
+   age=(datetime.now(timezone.utc)-fetched).total_seconds()
+   if not -3600 <= age <= 48*3600:raise RuntimeError('Cached MAST index is stale; use --refresh before rematching')
+  merge_tns_main(args.tns_catalog or ROOT/'tns-public.zip');supplement_main()
  snapshot=build(previous);target=PROJECT/'data/bootstrap.json'
  from image_availability import enrich
  enrich(snapshot,previous,ROOT)
@@ -201,7 +216,10 @@ def main():
  if args.limit:tasks=tasks[:args.limit]
  new_assets=[]
  def persist():
-  snapshot['updatedAt']=now();atomic(ROOT/'snapshot.json',snapshot)
+  from host_distances import audit_unknown
+  snapshot['updatedAt']=now();snapshot['unknownRedshiftAudit']=audit_unknown(snapshot)
+  atomic(ROOT/'unknown-redshift-audit.json',snapshot['unknownRedshiftAudit'])
+  atomic(ROOT/'snapshot.json',snapshot)
   if args.local_preview:
    local=json.loads(json.dumps(snapshot))
    for s in local['objects']:

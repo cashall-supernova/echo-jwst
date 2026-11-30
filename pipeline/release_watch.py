@@ -9,7 +9,7 @@ import math
 from datetime import datetime, timezone
 from pathlib import Path
 
-from geometry import ALL_IMAGING, contains, unit
+from geometry import ALL_IMAGING, FootprintMatcher, unit
 from mast_index import validate
 
 
@@ -33,6 +33,7 @@ def record(row, checked_at, previous=None):
 
 def reconcile(objects, exclusive_rows, public_rows, previous_objects, checked_at):
     positions=unit([s['ra'] for s in objects],[s['dec'] for s in objects])
+    matcher=FootprintMatcher(positions)
     previous={s['name']:s for s in previous_objects}
     public={str(row['obsid']):row for row in public_rows}
     exclusive={str(row['obsid']):row for row in exclusive_rows}
@@ -41,7 +42,7 @@ def reconcile(objects, exclusive_rows, public_rows, previous_objects, checked_at
         if row['instrument_name'] not in ALL_IMAGING:continue
         region=row.get('s_region')
         if not region or not str(region).strip():missing_regions+=1;continue
-        if region not in regions:regions[region]=contains(region,positions)
+        if region not in regions:regions[region]=matcher.contains(region)
         for index in regions[region]:
             sn=objects[index];key=str(row['obsid'])
             old=next((w for w in previous.get(sn['name'],{}).get('releaseWatch',[]) if w['id']==key),None)

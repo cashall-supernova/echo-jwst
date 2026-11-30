@@ -22,11 +22,11 @@ Export requires a complete local archive cache and a private team access configu
 
 ## Data and access
 
-`docs/` contains the deployed static website. Catalogues, SN associations, PNG stamps, calibrated FITS cutouts and spectrum JSON are gzip-compressed and encrypted with AES-256-GCM. A PBKDF2-SHA256 key is derived from the team username and password with 600,000 iterations. Each encrypted payload is bound to its resource path, and unchanged payloads keep stable content-addressed filenames. Decrypted images use temporary browser blob URLs; FITS downloads reproduce the original bytes.
+`docs/` contains the deployed static website. Catalogues, SN associations, PNG stamps, calibrated FITS cutouts and spectrum JSON are gzip-compressed and encrypted with AES-256-GCM. FITS files use reversible four-byte-plane shuffling before gzip to improve compression; the browser reverses this after decryption. This preserves every original byte, including pixel values, headers and checksums. Legacy unshuffled files remain readable. A PBKDF2-SHA256 key is derived from the team username and password with 600,000 iterations. Each encrypted payload is bound to its resource path, and unchanged payloads keep stable content-addressed filenames. Decrypted images use temporary browser blob URLs; FITS downloads reproduce the original bytes.
 
 GitHub serves the encrypted files publicly. This is client-side encryption, not server-side account access: it has no server login throttling, per-person permissions or remote session revocation. The derived key is kept only in the browser tab's session storage for up to 12 hours; sign-out clears it. Previously downloaded data cannot be revoked, and an old password can still unlock old encrypted Git history. Choose a strong, unique team password and use a fresh encryption generation when changing access policy. API keys, publishing tokens and the team password must never be committed.
 
-Public output is validated with an explicit file allowlist. Every exported resource is decrypted and byte-checked before publication. Builds fail if any ready asset is missing or the site exceeds a conservative 950 MB size budget. Source data remain in the local cache; an unsuccessful build never replaces the live Pages deployment. GitHub Pages has a 1 GB published-site limit, so growing archives may eventually need a different storage layout.
+Public output is validated with an explicit file allowlist. Every exported resource is decrypted and byte-checked before publication. Builds fail if any ready asset is missing or the site exceeds a 970 MB size budget, retaining 30 MB below the Pages limit. Source data remain in the local cache; an unsuccessful build never replaces the live Pages deployment. GitHub Pages has a 1 GB published-site limit, so growing archives may eventually need a different storage layout.
 
 ## Local updates
 
@@ -70,7 +70,11 @@ available. Arrival dates persist across daily rescans and coordinate recentering
 unknown historical arrival dates remain unknown. Rebuilding or republishing the
 website does not count as new activity.
 
-The image catalogue selects reported z < 0.02. The spectra catalogue searches all redshifts and opens with the same nearby filter. TNS is supplemented by historical OSC and SIMBAD records. Missing redshifts, unclassified objects and incomplete historical catalogues limit the sample; archive footprint coverage is not a confirmed SN detection.
+Both catalogues search every classified TNS SN with valid coordinates before applying a distance selection. Images and spectra open with the nearby filter (reported z < 0.02, or separately sourced host/historical evidence when the SN redshift is absent). All redshifts and Unknown distance expose the wider sample. Historical nearby OSC and SIMBAD records supplement TNS; unclassified transients and incomplete historical catalogues still limit completeness. Archive footprint coverage is not a confirmed SN detection.
+
+The daily update also checks TNS individual-record metadata for classified SNe with no bulk redshift. Lookups are cached for seven days, refreshed sooner after a TNS record changes, and retried on the next run after failure. Reported host associations are coordinate-checked; proximity alone never assigns a host. Reviewed host distances live in `data/host-distances.json` with literature references. These and historical redshifts remain separate from the original null TNS value. Archive updates contains a downloadable audit of every missing-redshift record, its evidence, footprint matches and usable stamps. Unresolved entries remain indexed and searchable.
+
+`pipeline/update.py --rematch --tns-catalog local/cache/tns-public.zip` re-runs matching and cutout generation against complete cached archive indexes; both TNS and MAST inputs must be less than 48 hours old. Use `ECHO_WORK_DIR=local/cache` and hold the same `local/run.lock` as the scheduled updater when doing manual cache work.
 
 Colour previews currently require three usable filters from the same UTC day, instrument and program; MIRI and NIRCam remain separate. Multi-day mosaics are deliberately excluded. Display contrast, spectral binning, smoothing, epoch offsets and line markers change the visualisation, not the original downloaded measurements. No forced photometry or independent star-based registration is performed.
 

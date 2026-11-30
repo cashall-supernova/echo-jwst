@@ -228,7 +228,10 @@ def run(root,tns_path,historical_path,credentials=None,refresh=True,workers=6,pr
         response=http('GET',credentials['site'].rstrip('/')+'/api/spectra',headers=site_headers(credentials['token'],credentials.get('updater_token')))
         previous=response.json()
     elif previous is None and (root/'snapshot.json').exists():previous=json.loads((root/'snapshot.json').read_text())
-    objects,audit=catalogue(tns_path,historical_path); atomic(root/'objects.json',objects)
+    objects,audit=catalogue(tns_path,historical_path)
+    from host_distances import enrich_spectra
+    enrich_spectra(objects,root.parent)
+    atomic(root/'objects.json',objects)
     archives={}
     for rights in ['PUBLIC','EXCLUSIVE_ACCESS']:
         path=root/(rights+'.json')

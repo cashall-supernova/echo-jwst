@@ -4,10 +4,20 @@ import sys
 import unittest
 from cryptography.exceptions import InvalidTag
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pipeline'))
-from export_github import derive, seal, unseal, files_for
+from export_github import derive, seal, unseal, files_for, pack_fits, unpack_fits
 
 
 class StaticArchiveTests(unittest.TestCase):
+    def test_fits_compression_preserves_every_byte(self):
+        import os
+        raw = b'SIMPLE  ' + os.urandom(2880 * 3 - 8)
+        packed = pack_fits(raw)
+        self.assertNotEqual(packed, raw)
+        self.assertEqual(unpack_fits(packed), raw)
+        self.assertEqual(unpack_fits(raw), raw)
+        with self.assertRaises(ValueError):
+            unpack_fits(packed[:-1])
+
     def test_encryption_and_content_stability(self):
         _, key = derive('team', 'test-only-password')
         payload = b'SIMPLE FITS bytes\0' * 100

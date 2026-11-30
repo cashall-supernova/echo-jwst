@@ -1,0 +1,22 @@
+{
+  "hosts": {
+    "NGC300": {
+      "name": "NGC 300",
+      "distanceMpc": 1.88,
+      "method": "Cepheid distance; published distance modulus 26.37 mag",
+      "references": [{"label": "Gieren et al. (2005), Araucaria Cepheid distance", "url": "https://doi.org/10.1086/430903"}],
+      "reviewedAt": "2026-11-30",
+      "note": "Host distance, not a measured SN redshift. Uses the paper's adopted LMC distance modulus of 18.50 mag."
+    }
+  },
+  "objects": {
+    "SN2020acli": {
+      "host": "NGC300",
+      "ra": 13.787152,
+      "dec": -37.738846,
+      "reviewedAt": "2026-11-30",
+      "association": {"label": "TNS host association: NGC0300", "url": "https://www.wis-tns.org/object/2020acli"},
+      "classificationNote": "TNS lists IIn-pec. In a 2020-12-14 TNS comment, reporting-team member David Sand states that their subsequent analysis favours a nova in NGC 300. The catalogue label is retained; the physical classification needs review."
+    }
+  }
+}

@@ -5,7 +5,7 @@ Matching remains metadata footprint coverage; downstream SCI pixels need checkin
 import json,math,collections,re,time
 from pathlib import Path
 from datetime import datetime,timedelta,timezone
-from geometry import unit,contains,ALL_IMAGING
+from geometry import unit,FootprintMatcher,ALL_IMAGING
 import os
 ROOT=Path(os.environ.get('ECHO_WORK_DIR', str(Path(__file__).resolve().parent.parent/'work')))
 MJD_EPOCH=datetime(1858,11,17,tzinfo=timezone.utc)
@@ -23,6 +23,7 @@ def main():
  if source.get('status')!='COMPLETE':raise ValueError('MAST response incomplete')
  if source.get('paging',{}).get('rowsFiltered')!=len(source['data']):raise ValueError('MAST response truncated')
  positions=unit([s['ra'] for s in catalog],[s['dec'] for s in catalog])
+ matcher=FootprintMatcher(positions)
  allmatches=collections.defaultdict(list);errors=[];unsupported=[];supported=0
  for row in source['data']:
   if row.get('instrument_name') not in ALL_IMAGING:continue
@@ -30,7 +31,7 @@ def main():
    unsupported.append({'obsid':row['obsid'],'dataURL':row.get('dataURL'),'reason':'not 2-D calibrated FITS suffix'});continue
   supported+=1
   try:
-   day=date_from_mjd(row['t_min']);ids=contains(row['s_region'],positions)
+   day=date_from_mjd(row['t_min']);ids=matcher.contains(row['s_region'])
   except Exception as e:errors.append({'obsid':row['obsid'],'error':str(e)});continue
   for idx in ids:
    allmatches[catalog[idx]['name']].append({**row,'calib_level':2,'epoch_start_utc':day,'canonical_filter':filter_key(row['filters'])})

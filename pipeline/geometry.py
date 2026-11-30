@@ -6,6 +6,7 @@ This establishes metadata footprint coverage, not finite-pixel coverage.
 import json, re, math, collections, time
 from pathlib import Path
 import numpy as np
+from scipy.spatial import cKDTree
 import os
 ROOT=Path(os.environ.get('ECHO_WORK_DIR', str(Path(__file__).resolve().parent.parent/'work')))
 ALL_IMAGING={'NIRCAM/IMAGE','MIRI/IMAGE','NIRISS/IMAGE'}
@@ -64,3 +65,23 @@ def contains(region,positions):
   if abs(dy)>1e-18:
    inside^=((vy[i]>py)!=(vy[j]>py))&(px<dx*(py-vy[i])/dy+vx[i])
  return candidates[inside|boundary]
+
+class FootprintMatcher:
+ """Spatial preselection followed by the same exact spherical footprint test."""
+ def __init__(self, positions):
+  self.positions=positions
+  self.tree=cKDTree(positions)
+ def contains(self, region):
+  candidates=set()
+  parts=re.findall(r'(?:POLYGON|CIRCLE)\b.*?(?=\b(?:POLYGON|CIRCLE)\b|$)',region or '',flags=re.I)
+  if not parts:raise ValueError('Missing footprint')
+  for part in parts:
+   shape,xy=parse_region(part)
+   if shape=='CIRCLE':
+    center=unit([xy[0]],[xy[1]])[0];radius=2*math.sin(math.radians(xy[2])/2)
+   else:
+    vertices=unit(xy[:,0],xy[:,1]);center=vertices.mean(axis=0);center/=np.linalg.norm(center)
+    radius=float(np.max(np.linalg.norm(vertices-center,axis=1)))+1e-8
+   candidates.update(self.tree.query_ball_point(center,radius+1e-8))
+  ids=np.array(sorted(candidates),dtype=int)
+  return ids[contains(region,self.positions[ids])] if len(ids) else ids
