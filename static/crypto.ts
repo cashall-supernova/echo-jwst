@@ -1,4 +1,4 @@
-export type Lock={version:1;iterations:number;salt:string;manifest:string};
+export type Lock={version:1;iterations:number;salt:string;manifest:string;clientBuild?:string};
 export type Entry={file:string;type:string};
 export type Manifest={version:1;updatedAt:string;resources:Record<string,Entry>};
 const bytes=(value:string)=>Uint8Array.from(atob(value),c=>c.charCodeAt(0));

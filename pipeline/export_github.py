@@ -6,6 +6,7 @@ import configparser
 import gzip
 import hashlib
 import hmac
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,30 @@ from github_workspace import workspace_root
 ITERATIONS = 600000
 MAX_SITE_BYTES = 970_000_000  # retain 30 MB headroom below GitHub Pages' 1 GB cap
 FITS_PACK_MAGIC = b'ECHO-FITS-SHUFFLE4\0'
+
+
+def client_build(out):
+    """Bind the data release to the interface that was built alongside it."""
+    class Modules(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.names = []
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == 'script' and attrs.get('type') == 'module':
+                self.names.append(attrs.get('src', '').rsplit('/', 1)[-1])
+
+    builds = []
+    for page in ('index.html', 'spectra/index.html'):
+        parser = Modules()
+        parser.feed((Path(out) / page).read_text())
+        if len(parser.names) != 1 or not re.fullmatch(r'main-[A-Za-z0-9_-]+\.js', parser.names[0]):
+            raise ValueError(f'Missing built interface in {page}')
+        builds.extend(parser.names)
+    if builds[0] != builds[1] or not (Path(out) / 'assets' / builds[0]).is_file():
+        raise ValueError('Imaging and spectra interface builds do not match')
+    return builds[0]
 
 
 def pack_fits(raw):
@@ -123,6 +148,7 @@ def export(cache, out, access=HISS_CREDENTIALS, hiss_index=None, schedule=None):
     validate_catalogs(catalogs)
     if not (out / 'index.html').is_file() or not (out / 'spectra/index.html').is_file():
         raise ValueError('Run npm run build:github before exporting data')
+    build = client_build(out)
     assets = files_for(catalogs, cache)
     missing = [path for path, (file, _) in assets.items() if not file.is_file()]
     if missing:
@@ -169,7 +195,7 @@ def export(cache, out, access=HISS_CREDENTIALS, hiss_index=None, schedule=None):
         resources[path] = write(compact(data), path, 'application/json')
     manifest = {'version': 1, 'updatedAt': now(), 'resources': resources}
     entry = write(compact(manifest), 'manifest', 'application/json')
-    lock = {'version': 1, 'iterations': ITERATIONS, 'salt': base64.b64encode(salt).decode(), 'manifest': entry['file']}
+    lock = {'version': 1, 'iterations': ITERATIONS, 'salt': base64.b64encode(salt).decode(), 'manifest': entry['file'], 'clientBuild': build}
     (out / 'lock.json').write_bytes(compact(lock))
     (out / '.nojekyll').touch()
     (out / 'robots.txt').write_text('User-agent: *\nDisallow: /\n')

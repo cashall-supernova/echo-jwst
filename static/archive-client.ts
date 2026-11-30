@@ -1,5 +1,6 @@
 import {decryptFile,deriveKey,importKey} from './crypto';
 import type {Lock,Manifest} from './crypto';
+import {checkClientVersion} from './client-version';
 const base=import.meta.env.BASE_URL;
 const sessionName='echo-team-key:'+base;
 let key:CryptoKey|null=null,manifest:Manifest|null=null,lock:Lock|null=null;
@@ -12,6 +13,7 @@ async function loadLock(){
  const r=await fetch(base+'lock.json?t='+Date.now(),{cache:'no-store'});if(!r.ok)throw Error('The archive is temporarily unavailable. Please try again.');
  const value=await r.json() as Lock;
  if(value.version!==1||!Number.isInteger(value.iterations)||value.iterations<100000||value.iterations>2000000||!/^data\/[a-f0-9]{64}\.bin$/.test(value.manifest))throw Error('Invalid archive configuration.');
+ checkClientVersion(value.clientBuild);
  lock=value;return value;
 }
 async function unlock(raw:Uint8Array,current:Lock){

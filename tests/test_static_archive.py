@@ -1,13 +1,31 @@
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from cryptography.exceptions import InvalidTag
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pipeline'))
-from export_github import derive, seal, unseal, files_for, pack_fits, unpack_fits
+from export_github import derive, seal, unseal, files_for, pack_fits, unpack_fits, client_build
 
 
 class StaticArchiveTests(unittest.TestCase):
+    def test_release_requires_matching_built_pages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'spectra').mkdir()
+            (root / 'assets').mkdir()
+            (root / 'assets/main-current.js').write_text('// built entry')
+            html = '<script type="module" crossorigin src="/echo-jwst/assets/main-current.js"></script>'
+            for page in ('index.html', 'spectra/index.html'):
+                (root / page).write_text(html)
+            self.assertEqual(client_build(root), 'main-current.js')
+            (root / 'spectra/index.html').write_text(html.replace('current', 'stale'))
+            with self.assertRaisesRegex(ValueError, 'do not match'):
+                client_build(root)
+            (root / 'spectra/index.html').write_text('<script type="module" src="/main.tsx"></script>')
+            with self.assertRaisesRegex(ValueError, 'Missing built interface'):
+                client_build(root)
+
     def test_fits_compression_preserves_every_byte(self):
         import os
         raw = b'SIMPLE  ' + os.urandom(2880 * 3 - 8)
