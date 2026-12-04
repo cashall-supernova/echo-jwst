@@ -6,6 +6,7 @@ import configparser
 import gzip
 import hashlib
 import hmac
+import io
 from html.parser import HTMLParser
 import json
 import os
@@ -74,6 +75,32 @@ def unpack_fits(raw):
 
 def compact(value):
     return json.dumps(value, separators=(',', ':'), allow_nan=False).encode()
+
+
+def preview_bytes(raw):
+    """Store rendered previews losslessly; scientific FITS remain byte-exact."""
+    from PIL import Image
+    with Image.open(io.BytesIO(raw)) as original:
+        if original.mode not in ('L', 'LA', 'RGB', 'RGBA') or any(
+                k in original.info for k in ('gamma', 'chromaticity', 'srgb')):
+            return raw, 'image/png'
+        output = io.BytesIO()
+        options = {'icc_profile': original.info['icc_profile']} if original.info.get('icc_profile') else {}
+        original.save(output, format='WEBP', lossless=True, exact=True, method=4, **options)
+        encoded = output.getvalue()
+        verify_preview(encoded, raw)
+    if len(gzip.compress(encoded, compresslevel=6, mtime=0)) >= len(gzip.compress(raw, compresslevel=6, mtime=0)):
+        return raw, 'image/png'
+    return encoded, 'image/webp'
+
+
+def verify_preview(encoded, original):
+    from PIL import Image
+    with Image.open(io.BytesIO(encoded)) as a, Image.open(io.BytesIO(original)) as b:
+        if a.size != b.size or a.convert('RGBA').tobytes() != b.convert('RGBA').tobytes():
+            raise ValueError('Lossless preview pixel mismatch')
+        if a.info.get('icc_profile') != b.info.get('icc_profile'):
+            raise ValueError('Lossless preview colour profile mismatch')
 
 
 def login(path=HISS_CREDENTIALS):
@@ -146,6 +173,14 @@ def export(cache, out, access=HISS_CREDENTIALS, hiss_index=None, schedule=None):
     catalogs = {'catalog': json.loads((cache / 'snapshot.json').read_text()),
                 'spectra': json.loads((cache / 'spectra/snapshot.json').read_text())}
     validate_catalogs(catalogs)
+    refresh_status=cache/'spectra/refresh-status.json'
+    if refresh_status.exists():
+        status=json.loads(refresh_status.read_text())
+        if status.get('dataUpdatedAt')==catalogs['spectra']['updatedAt']:
+            catalogs['spectra']['refreshStatus']=status
+            if status.get('status')=='cached':
+                catalogs['catalog'].setdefault('sourceWarnings',[]).append(
+                    'The latest spectra refresh failed. Imaging is updated separately; spectra retain the verified scan from '+status['dataUpdatedAt'][:10]+' UTC.')
     if not (out / 'index.html').is_file() or not (out / 'spectra/index.html').is_file():
         raise ValueError('Run npm run build:github before exporting data')
     build = client_build(out)
@@ -181,6 +216,8 @@ def export(cache, out, access=HISS_CREDENTIALS, hiss_index=None, schedule=None):
         raw = file.read_bytes()
         if mime == 'image/png' and not raw.startswith(b'\x89PNG\r\n\x1a\n'):
             raise ValueError('Invalid PNG input')
+        if mime == 'image/png':
+            raw, mime = preview_bytes(raw)
         if mime == 'application/fits' and not raw.startswith(b'SIMPLE'):
             raise ValueError('Invalid FITS input')
         if mime == 'application/json' and json.loads(raw).get('id') != path.rsplit('/', 1)[1]:
@@ -210,8 +247,12 @@ def export(cache, out, access=HISS_CREDENTIALS, hiss_index=None, schedule=None):
     # Verify every encrypted output using the existing team key before any push.
     for path, value in resources.items():
         raw = unseal((out / value['file']).read_bytes(), path, key)
-        if path in assets and hashlib.sha256(raw).digest() != hashlib.sha256(assets[path][0].read_bytes()).digest():
-            raise ValueError('Encrypted asset round-trip mismatch')
+        if path in assets:
+            original = assets[path][0].read_bytes()
+            if value['type'] == 'image/webp':
+                verify_preview(raw, original)
+            elif hashlib.sha256(raw).digest() != hashlib.sha256(original).digest():
+                raise ValueError('Encrypted asset round-trip mismatch')
     save(cache / 'github-export.json', {'builtAt': manifest['updatedAt'], 'bytes': total,
          'resources': len(resources), 'objects': len(catalogs['catalog']['objects']),
          'spectralObjects': len(catalogs['spectra']['objects']), 'sharedObjects': len(cross['links'])})

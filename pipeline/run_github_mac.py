@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
+import requests
 from datetime import datetime, timezone
 from run_mac import PROJECT, LOCAL, now, read, save, download_tns
 from export_github import export, validate_catalogs, files_for
@@ -20,6 +21,23 @@ from github_workspace import fresh_build
 
 def catalogs(cache):
     return {'catalog':read(cache/'snapshot.json'),'spectra':read(cache/'spectra/snapshot.json')}
+
+
+def scan_spectra(cache):
+    """An archive outage must not hold back a completed imaging refresh."""
+    from spectra import run
+    previous=read(cache/'spectra/snapshot.json')
+    try:
+        run(cache/'spectra',cache/'tns-public.zip',cache/'catalog.json',refresh=True,workers=6)
+        return True
+    except (requests.RequestException, RuntimeError) as error:
+        # A fallback is only allowed when a complete previous catalogue exists.
+        validate_catalogs({'catalog':read(cache/'snapshot.json'),'spectra':previous})
+        save(cache/'spectra/snapshot.json',previous)
+        save(cache/'spectra/refresh-status.json',{'status':'cached','checkedAt':now(),
+             'dataUpdatedAt':previous['updatedAt'],'errorType':type(error).__name__})
+        print('Spectra refresh failed ('+type(error).__name__+'); retaining verified spectra from '+previous['updatedAt']+' and continuing the imaging publication.',flush=True)
+        return False
 
 
 def main():
@@ -66,9 +84,8 @@ def main():
                     phase('imaging-scan')
                     sys.argv=[str(PROJECT/'pipeline/update.py'),'--refresh','--tns-catalog',str(cache/'tns-public.zip'),'--workers','6']
                     runpy.run_path(str(PROJECT/'pipeline/update.py'),run_name='__main__')
-                    from spectra import run
                     phase('spectra-scan')
-                    run(cache/'spectra',cache/'tns-public.zip',cache/'catalog.json',refresh=True,workers=6)
+                    if not scan_spectra(cache):status['warnings']=['Spectra refresh failed; previous verified spectral catalogue retained.']
                 phase('validate-cache')
                 data=catalogs(cache);validate_catalogs(data)
                 status.update(catalogue_updated_at=data['catalog']['updatedAt'],spectra_updated_at=data['spectra']['updatedAt'])

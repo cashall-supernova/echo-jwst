@@ -8,6 +8,7 @@ import argparse, collections, concurrent.futures, hashlib, html, io, json, math,
 from pathlib import Path
 from urllib.parse import quote
 import numpy as np
+import requests
 from astropy.io import fits
 from astropy import units as u
 from astropy.coordinates import Angle
@@ -85,15 +86,43 @@ def validate_observations(result, rights):
 
 def fetch_observations(rights):
     filters = [{'paramName':'obs_collection','values':['JWST']},{'paramName':'dataproduct_type','values':['spectrum','cube']},{'paramName':'calib_level','values':[{'min':2,'max':3}]},{'paramName':'dataRights','values':[rights]}]
-    q = {'service':'Mast.Caom.Filtered','params':{'columns':COLUMNS,'filters':filters},'format':'json','pagesize':500000,'page':1,'timeout':10,'clearcache':True}
-    deadline = time.monotonic() + 360
-    while True:
-        r = http('POST',MAST,data={'request':json.dumps(q)}).json()
-        q['clearcache'] = False
-        if r.get('status') != 'EXECUTING' or time.monotonic() > deadline: break
-        time.sleep(1)
-    validate_observations(r,rights); r['fetchedAt'] = now()
-    return r
+    return fetch_observation_batches(filters, rights)
+
+def fetch_observation_batches(filters, rights, batch_size=500):
+    """Bound requests instead of downloading the whole ~140 MB index at once.
+
+    A complete lightweight ID index anchors every batch. Duplicate CAOM rows
+    remain in the raw response until the existing composite-key validation.
+    """
+    from mast_index import query
+    index=query(http,filters,'obsid,dataRights')
+    ids=sorted(int(r['obsid']) for r in validate_observations(index,rights))
+    groups=[ids[i:i+batch_size] for i in range(0,len(ids),batch_size)]
+    print(f'MAST spectra {rights}: {len(ids)} IDs; {len(groups)} metadata batches',flush=True)
+    def fetch_group(group):
+        subset=filters+[{'paramName':'obsid','values':[{'min':group[0],'max':group[-1]}]}]
+        try:
+            result=query(http,subset,COLUMNS,batch=True)
+            rows=validate_observations(result,rights)
+        except requests.RequestException:
+            if len(group)<=25:raise
+            middle=len(group)//2
+            print(f'MAST spectra request stalled; splitting {len(group)} IDs',flush=True)
+            return fetch_group(group[:middle])+fetch_group(group[middle:])
+        if {int(r['obsid']) for r in rows}!=set(group):
+            raise RuntimeError('MAST spectral batch IDs changed; retain previous spectral index')
+        return result['data']
+    raw=[]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        for i,rows in enumerate(pool.map(fetch_group,groups),1):
+            raw.extend(rows)
+            if i%25==0 or i==len(groups):print(f'MAST spectra metadata {i}/{len(groups)}',flush=True)
+    if len(raw)!=len(index['data']):
+        raise RuntimeError('MAST spectral row count changed during scan; retain previous spectral index')
+    result={'status':'COMPLETE','paging':{'rowsFiltered':len(raw),'pagesFiltered':1},'data':raw,
+            'fetchedAt':now(),'retrieval':'complete-id-index-and-verified-batches'}
+    validate_observations(result,rights)
+    return result
 
 def normalized_name(name): return re.sub(r'[^a-z0-9]','',str(name).lower())
 
@@ -296,6 +325,7 @@ def run(root,tns_path,historical_path,credentials=None,refresh=True,workers=6,pr
     audit.update(matchedObjects=len(output),matchedPublicObservations=len(obs),readySpectra=sum(p['status']=='ready' for s in output for p in s['spectra']),objectsWithSpectra=sum(any(p['status']=='ready' for p in s['spectra']) for s in output),exclusiveObjects=sum(any(o['status']=='exclusive' for o in s['observations']) for s in output))
     snapshot=dict(version=1,updatedAt=checked,scope='all-redshifts',audit=audit,objects=output)
     atomic(root/'snapshot.json',snapshot)
+    atomic(root/'refresh-status.json',{'status':'fresh','checkedAt':checked,'dataUpdatedAt':checked})
     if credentials:
         site=credentials['site'];token=credentials['token']
         def upload(p):

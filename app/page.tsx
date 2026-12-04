@@ -7,6 +7,7 @@ import JwstSpectraLink from './JwstSpectraLink';
 import PositionNote from './PositionNote';
 import DistanceNote from './DistanceNote';
 import UnknownRedshiftAudit from './UnknownRedshiftAudit';
+import ArchiveFreshness from './ArchiveFreshness';
 import TeamLinks from './TeamLinks';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {ArrowUpRight,ArrowLeft,ArrowRight,Search,Download,RefreshCw,Orbit,Database,Layers,Clock3,SlidersHorizontal,X,ExternalLink,ShieldCheck,Info,Check,Target,Maximize2} from 'lucide-react';
@@ -51,6 +52,7 @@ export default function Home(){
   <aside className="sidebar"><a className="brand" href="#" onClick={back}><span className="brand-mark">✳</span><span>ECHO<small>SUPERNOVA ARCHIVE</small></span></a><div className="sidebar-rule"/><p className="eyebrow muted">WORKSPACE</p><nav><button className={view==='archive'?'nav-item active':'nav-item'} onClick={back}><Orbit size={18}/> JWST images <span>{covered.length||'—'}</span></button><a className={view==='latest'?'nav-item active':'nav-item'} href="#latest"><Clock3 size={18}/> Latest images</a><a className="nav-item" href={sitePath("/spectra")}><Layers size={18}/> JWST spectra</a><button className={view==='updates'?'nav-item active':'nav-item'} onClick={()=>{location.hash='updates';setView('updates')}}><Clock3 size={18}/> Archive updates</button><button className={view==='method'?'nav-item active':'nav-item'} onClick={()=>{location.hash='method';setView('method')}}><Layers size={18}/> Data & methodology</button><a className="nav-item" href="https://www.wis-tns.org/" target="_blank" rel="noreferrer" title="Transient Name Server (TNS)" aria-label="Transient Name Server (TNS)"><ExternalLink size={18}/> TNS</a><TeamLinks/></nav><div className="sidebar-bottom"><div className="mission-icon"><Orbit size={27}/></div><p>A closer look at<br/>stellar afterlives.</p><small>JWST · NIRCam · MIRI · NIRISS</small><div className="private"><ShieldCheck size={13}/> Password-protected workspace</div></div></aside>
   <div className="main-wrap"><header className="topbar"><div><span className="crumb">Workspace</span><span className="slash">/</span>{view==='archive'?'JWST images':view==='latest'?'Latest images':view==='updates'?'Archive updates':'Data & methodology'}{sn&&view==='archive'&&<><span className="slash">/</span><b>{displayName(sn.name)}</b></>}</div><span className="top-tag"><span className="status-dot"/> JWST ARCHIVE DATA</span></header>
   <main>{error&&<div className="error-banner" role="alert">{error}<button onClick={load}>Retry</button></div>}
+  {data&&<ArchiveFreshness updatedAt={data.updatedAt} label="imaging"/>}
   {data?.sourceWarnings?.map(note=><div className="catalog-note" role="status" key={note}><Info size={16}/><p>{note}</p></div>)}
   {view==='latest'&&<LatestImages data={data} scope={scope} setScope={setScope}/>}
   {view==='archive'&&!sn&&<>

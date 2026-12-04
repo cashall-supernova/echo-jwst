@@ -5,10 +5,36 @@ import tempfile
 import unittest
 from cryptography.exceptions import InvalidTag
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pipeline'))
-from export_github import derive, seal, unseal, files_for, pack_fits, unpack_fits, client_build
+from export_github import derive, seal, unseal, files_for, pack_fits, unpack_fits, client_build, preview_bytes, verify_preview
 
 
 class StaticArchiveTests(unittest.TestCase):
+    def test_lossless_preview_preserves_pixels_alpha_and_colour_profile(self):
+        import io
+        from PIL import Image
+        for mode in ('L', 'LA', 'RGB', 'RGBA'):
+            with self.subTest(mode=mode):
+                im = Image.new('RGBA', (100, 100))
+                im.putdata([(x, y, (x+y)%256, 0 if x%7==0 else 255) for y in range(100) for x in range(100)])
+                original = io.BytesIO()
+                im.convert(mode).save(original, format='PNG', icc_profile=b'test-colour-profile')
+                raw = original.getvalue()
+                encoded, mime = preview_bytes(raw)
+                verify_preview(encoded, raw)
+                _, key = derive('team', 'test-password')
+                decoded = unseal(seal(encoded, '/api/stamps/test.png', key), '/api/stamps/test.png', key)
+                verify_preview(decoded, raw)
+                self.assertIn(mime, ('image/png', 'image/webp'))
+                bad = io.BytesIO(); Image.new('RGB', (100, 100), 'red').save(bad, format='PNG')
+                with self.assertRaisesRegex(ValueError, 'pixel mismatch'):verify_preview(bad.getvalue(), raw)
+
+    def test_high_bit_depth_preview_is_not_reduced_to_eight_bits(self):
+        import io
+        from PIL import Image
+        original = io.BytesIO();Image.new('I;16', (20, 20), 12000).save(original, format='PNG')
+        raw = original.getvalue()
+        self.assertEqual(preview_bytes(raw), (raw, 'image/png'))
+
     def test_release_requires_matching_built_pages(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
