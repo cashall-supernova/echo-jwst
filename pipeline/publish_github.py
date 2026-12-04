@@ -53,9 +53,9 @@ def validate_output(source):
         name = file.relative_to(source).as_posix()
         if name not in allowed and not re.fullmatch(r'assets/[A-Za-z0-9_.-]+\.(js|css|svg|woff2?)',name):
             raise RuntimeError('Unexpected public output file: '+name)
-        if name.startswith('data/') and not file.read_bytes().startswith(b'ECHO'):
+        if name.startswith(('data/','archive-data/')) and not file.read_bytes().startswith(b'ECHO'):
             raise RuntimeError('Unencrypted data file in publication')
-        total += file.stat().st_size
+        if not name.startswith('archive-data/'):total += file.stat().st_size
     if total > MAX_SITE_BYTES:
         raise RuntimeError('GitHub Pages size budget exceeded')
     for name in allowed:
@@ -126,6 +126,15 @@ def prepare_checkout(checkout, remote, existing_repo=True):
         git(checkout,'pull','--ff-only','origin','main')
 
 
+def stage_output(source,checkout):
+    docs=checkout/'docs'
+    if docs.exists():shutil.rmtree(docs)
+    shutil.copytree(source,docs,ignore=shutil.ignore_patterns('archive-data'))
+    # Keep immutable scientific files for already-open browser sessions.
+    archive=source/'archive-data'
+    if archive.exists():shutil.copytree(archive,checkout/'archive-data',dirs_exist_ok=True)
+
+
 def publish(source=None, create=False):
     source = Path(source) if source is not None else workspace_root() / 'github-site'
     lock = validate_output(source)
@@ -144,10 +153,7 @@ def publish(source=None, create=False):
     remote = repo.json()['clone_url']
     checkout = workspace_root() / 'github-publication'
     prepare_checkout(checkout,remote,existing_repo=repo.json().get('size',0)>0)
-    docs = checkout / 'docs'
-    if docs.exists():
-        shutil.rmtree(docs)  # this owned checkout contains only generated output
-    shutil.copytree(source,docs)
+    stage_output(source,checkout)
     stage_source(checkout)
     git(checkout,'add','--all')
     if git(checkout,'diff','--cached','--name-only'):

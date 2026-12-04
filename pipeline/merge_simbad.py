@@ -2,6 +2,7 @@ import json, math, re, collections, sys
 from pathlib import Path
 from datetime import datetime,timezone
 import numpy as np
+from scipy.spatial import cKDTree
 from geometry import unit,contains,ALL_IMAGING
 import os
 ROOT=Path(os.environ.get('ECHO_WORK_DIR', str(Path(__file__).resolve().parent.parent/'work')))
@@ -26,22 +27,29 @@ def main():
    n=canon(n)
    if n:names[n].add(i)
  xyz=unit([sn['ra'] for sn in current],[sn['dec'] for sn in current])
+ tree=cKDTree(xyz);pending=[]
  added=[];dedup=[];conflicts=[];invalid=[]
  for row in remote:
   try:
-   ra=float(row['ra']);dec=float(row['dec']);z=float(row['rvz_redshift'])
-   if not all(map(math.isfinite,[ra,dec,z])) or not 0<=ra<360 or not -90<=dec<=90 or not -1<z<0.02:raise ValueError('Invalid coordinate or redshift')
+   ra=float(row['ra']);dec=float(row['dec'])
+   if not all(map(math.isfinite,[ra,dec])) or not 0<=ra<360 or not -90<=dec<=90:raise ValueError('Invalid coordinate')
   except (ValueError,TypeError):invalid.append(row);continue
+  try:z=float(row['rvz_redshift'])
+  except (ValueError,TypeError):z=None
+  if z is not None and (not math.isfinite(z) or z<=-1):z=None
   aliases=list(dict.fromkeys([row['main_id']]+str(row.get('ids') or '').split('|')))
   matches=set()
   for a in aliases:
    key=canon(a)
    if key:matches.update(names.get(key,set()))
   vec=unit([ra],[dec])[0]
-  dots=np.clip(xyz@vec,-1,1)
-  nearest=int(dots.argmax());dist=math.degrees(math.acos(dots[nearest]))*3600
+  chord,nearest=tree.query(vec);nearest=int(nearest)
+  if pending:
+   distances=np.linalg.norm(np.asarray(pending)-vec,axis=1);j=int(distances.argmin())
+   if distances[j]<chord:chord=distances[j];nearest=len(xyz)+j
+  dist=math.degrees(2*math.asin(min(1,chord/2)))*3600
   if matches:
-   seps={current[i]['name']:math.degrees(math.acos(dots[i]))*3600 for i in matches}
+   seps={current[i]['name']:math.degrees(2*math.asin(min(1,float(np.linalg.norm(unit([current[i]['ra']],[current[i]['dec']])[0]-vec))/2)))*3600 for i in matches}
    item={'simbad_name':row['main_id'],'matched_names':[current[i]['name'] for i in matches],'separations_arcsec':seps}
    if min(seps.values())>1:conflicts.append({**item,'reason':'same identifier but coordinate discrepancy over 1 arcsec; existing record retained'})
    else:dedup.append(item)
@@ -52,9 +60,11 @@ def main():
   preferred=next((re.sub(r'\s+','',a) for a in aliases if re.match(r'^SN\s*\d{3,4}[A-Za-z]*$',a)),row['main_id'].strip())
   rawrefs=list(dict.fromkeys(str(x).strip() for x in [row.get('rvz_bibcode'),row.get('coo_bibcode')] if x))
   refs=[x for x in rawrefs if re.match(r'^\d{4}',x)]
-  sn={'name':preferred,'ra':ra,'dec':dec,'redshift':z,'redshifts':[{'value':z,'kind':'SIMBAD '+str(row.get('rvz_type') or 'unspecified')}],'redshift_kind':row.get('rvz_type'),'redshift_boundary_conflict':False,'aliases':aliases,'types':['SN'],'hosts':[],'discovery_dates':[],'coordinate_candidates':{'ra':[str(ra)],'dec':[str(dec)]},'references':refs,'reference_labels':rawrefs,'reference_urls':(['https://www.wis-tns.org/object/'+preferred.removeprefix('SN')] if 'url:TNS' in rawrefs and preferred.startswith('SN') else []),'catalogue_status':'classified','simbad_object_type':row['otype'],'classification_note':'SIMBAD classifies the object as a supernova (SN*); no spectroscopic subtype inferred.','provenance':{'catalogue':'SIMBAD','source_url':SOURCE,'record_name':row['main_id'],'query':QUERY,'retrieved_at':retrieved_at,'source_modified_at':None,'coordinate_bibcode':row.get('coo_bibcode'),'redshift_bibcode':row.get('rvz_bibcode'),'redshift_quality':row.get('rvz_qual'),'note':'Public SIMBAD TAP snapshot. Source modification timestamp unavailable; subtype, host and discovery date not inferred.'}}
+  sn={'name':preferred,'ra':ra,'dec':dec,'redshift':z,'redshifts':([{'value':z,'kind':'SIMBAD '+str(row.get('rvz_type') or 'unspecified')}] if z is not None else []),'redshift_kind':row.get('rvz_type'),'redshift_boundary_conflict':False,'aliases':aliases,'types':['SN'],'hosts':[],'discovery_dates':[],'coordinate_candidates':{'ra':[str(ra)],'dec':[str(dec)]},'references':refs,'reference_labels':rawrefs,'reference_urls':(['https://www.wis-tns.org/object/'+preferred.removeprefix('SN')] if 'url:TNS' in rawrefs and preferred.startswith('SN') else []),'catalogue_status':'classified','simbad_object_type':row['otype'],'classification_note':'SIMBAD classifies the object as a supernova (SN*); no spectroscopic subtype inferred.','provenance':{'catalogue':'SIMBAD','source_url':SOURCE,'record_name':row['main_id'],'query':QUERY,'retrieved_at':retrieved_at,'source_modified_at':None,'coordinate_bibcode':row.get('coo_bibcode'),'redshift_bibcode':row.get('rvz_bibcode'),'redshift_quality':row.get('rvz_qual'),'note':'Public SIMBAD TAP snapshot. Source modification timestamp unavailable; subtype, host and discovery date not inferred.'}}
   i=len(current);current.append(sn);added.append(sn)
-  xyz=np.vstack([xyz,vec])
+  pending.append(vec)
+  if len(pending)>=512:
+   xyz=np.vstack([xyz,np.asarray(pending)]);tree=cKDTree(xyz);pending=[]
   for a in aliases:
    key=canon(a)
    if key:names[key].add(i)

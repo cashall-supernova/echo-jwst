@@ -64,10 +64,12 @@ def merge(historical, tns_rows, timestamp):
              'eligibleSn': 0, 'representedSn': 0, 'added': 0, 'updated': 0,
              'mergedHistoricalDuplicates': 0, 'removedByTnsRedshift': 0,
              'coordinateChangesOver1Arcsec': 0, 'selectionVersion': 2,
-             'indexedTnsSn': 0, 'nearbyReportedSn': 0, 'missingCoordinates': []}
+             'indexedTnsSn': 0, 'nearbyReportedSn': 0, 'missingCoordinates': [],
+             'conflictingHistoricalAliases': []}
     changes = []
     eligible = []
     owners = collections.defaultdict(set)
+    official = {identity('SN'+s['name']) for s in tns_rows if s['name_prefix']=='SN'}
     for tns in tns_rows:
         if tns['name_prefix'] == 'SN':
             for alias in [a.strip() for a in tns.get('internal_names', '').split(',') if a.strip()]:
@@ -83,6 +85,15 @@ def merge(historical, tns_rows, timestamp):
         # official records; a shared ambiguous alias is not proof of identity.
         matches = set().union(*(names.get(identity(a), set()) for a in aliases if len(owners.get(identity(a), set())) <= 1))
         matches = sorted(i for i in matches if current[i] is not None)
+        # Historical catalogues sometimes label one IAU event as an alias of
+        # another. A current TNS designation takes precedence over that alias;
+        # preserve both official events regardless of input ordering.
+        conflicts = [i for i in matches if identity(current[i]['name']) in official
+                     and identity(current[i]['name']) != identity(designation)]
+        for i in conflicts:
+            audit['conflictingHistoricalAliases'].append({'tnsName':designation,
+                'retainedName':current[i]['name'], 'reason':'Distinct current TNS designations'})
+        matches = [i for i in matches if i not in conflicts]
         z = number(tns['redshift'])
         if z is None:
             audit['unknownRedshift'] += 1

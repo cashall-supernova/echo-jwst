@@ -73,6 +73,18 @@ class SimbadSourceTests(unittest.TestCase):
             refresh(self.root, 'a different selection', save,
                     Mock(side_effect=requests.ReadTimeout()))
 
+    def test_full_catalogue_requires_independent_count_to_match(self):
+        query="SELECT * FROM basic AS b WHERE b.otype='SN*'"
+        count=Mock();count.json.return_value={'data':[[2]]}
+        response=Mock();response.json.return_value=self.payload
+        with self.assertRaisesRegex(RuntimeError,'no valid historical supplement'):
+            refresh(self.root,query,save,Mock(side_effect=[count,response]))
+        self.assertFalse(self.cache.exists())
+        count.json.return_value={'data':[[1]]}
+        status=refresh(self.root,query,save,Mock(side_effect=[count,response]))
+        self.assertEqual(status['rows'],1)
+        self.assertEqual(json.loads(self.cache.read_text())['_echo']['expectedRows'],1)
+
 
 if __name__ == '__main__':
     unittest.main()

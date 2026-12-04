@@ -1,6 +1,7 @@
 import {decryptFile,deriveKey,importKey} from './crypto';
 import type {Lock,Manifest} from './crypto';
 import {checkClientVersion} from './client-version';
+import {archiveFileUrl} from './archive-path';
 const base=import.meta.env.BASE_URL;
 const sessionName='echo-team-key:'+base;
 let key:CryptoKey|null=null,manifest:Manifest|null=null,lock:Lock|null=null;
@@ -59,8 +60,7 @@ export async function archiveFetch(url:string,init?:RequestInit){
  }
  const path=canonical(url),entry=manifest.resources[path];
  if(!entry)return new Response('Archive file unavailable',{status:404});
- if(!/^data\/[a-f0-9]{64}\.bin$/.test(entry.file))throw Error('Invalid archive file path.');
- const r=await fetch(base+entry.file,{signal:init?.signal,cache:'force-cache'});if(!r.ok)return r;
+ const r=await fetch(archiveFileUrl(entry.file,base),{signal:init?.signal,cache:'force-cache'});if(!r.ok)return r;
  return new Response(await decryptFile(await r.arrayBuffer(),key,path),{headers:{'Content-Type':entry.type}});
 }
 export async function archiveAssetUrl(url:string,signal?:AbortSignal){

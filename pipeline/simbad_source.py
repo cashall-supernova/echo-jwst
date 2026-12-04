@@ -8,6 +8,7 @@ import requests
 SOURCE = 'https://simbad.cfa.harvard.edu/simbad/sim-tap/sync'
 REQUIRED = {'main_id', 'ra', 'dec', 'rvz_redshift', 'rvz_type', 'rvz_qual',
             'rvz_bibcode', 'coo_bibcode', 'otype', 'ids'}
+COUNT_QUERY = "SELECT COUNT(*) AS row_count FROM basic AS b WHERE b.otype='SN*'"
 
 
 def now():
@@ -21,6 +22,9 @@ def validate(payload, query):
         raise ValueError('Invalid SIMBAD historical supplement')
     if payload.get('status', 'COMPLETE') not in ('COMPLETE', 'OK'):
         raise ValueError('Incomplete SIMBAD historical supplement')
+    expected = payload.get('_echo', {}).get('expectedRows')
+    if expected is not None and len(rows) != expected:
+        raise ValueError('Truncated SIMBAD historical supplement')
     recorded = payload.get('_echo', {}).get('querySha256')
     if recorded and recorded != hashlib.sha256(query.strip().encode()).hexdigest():
         raise ValueError('SIMBAD cache was fetched with a different query')
@@ -31,12 +35,20 @@ def refresh(root, query, save, request=requests.post):
     cache = root / 'simbad-nearby.json'
     checked = now()
     try:
+        expected = None
+        if "WHERE b.otype='SN*'" in query and 'rvz_redshift <' not in query:
+            count_response = request(SOURCE, data={'request':'doQuery','lang':'adql',
+                                     'format':'json','query':COUNT_QUERY}, timeout=(10,45))
+            count_response.raise_for_status()
+            expected = int(count_response.json()['data'][0][0])
         response = request(SOURCE, data={'request': 'doQuery', 'lang': 'adql',
-                           'format': 'json', 'query': query}, timeout=(10, 45))
+                           'format': 'json', 'query': query, 'maxrec':'500000'}, timeout=(10, 90))
         response.raise_for_status()
         payload = response.json()
         count = validate(payload, query)
-    except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+        if expected is not None and count != expected:
+            raise ValueError('SIMBAD row count changed or response was truncated')
+    except (requests.RequestException, ValueError, KeyError, TypeError, IndexError) as error:
         # Never substitute an empty/partial catalogue or silently lose historical
         # objects. The modern TNS source and MAST still require fresh responses.
         try:
@@ -57,6 +69,7 @@ def refresh(root, query, save, request=requests.post):
         provenance = {'retrievedAt': now(), 'sourceUrl': SOURCE,
                       'timestampSource': 'retrieval',
                       'querySha256': hashlib.sha256(query.strip().encode()).hexdigest()}
+        if expected is not None:provenance['expectedRows']=expected
         payload['_echo'] = provenance
         save(cache, payload)
         status = {'status': 'fresh', 'checkedAt': checked, 'rows': count, **provenance}

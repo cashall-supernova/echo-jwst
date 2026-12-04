@@ -18,7 +18,7 @@ from astropy.coordinates import SkyCoord
 import astropy.units as u
 from PIL import Image
 from site_access import site_headers
-from geometry import contains,unit,classify,ALL_IMAGING
+from geometry import contains,unit,classify,ALL_IMAGING,FootprintMatcher
 from settings import CUTOUT_ARCSEC
 
 PROJECT=Path(__file__).resolve().parent.parent
@@ -26,7 +26,7 @@ ROOT=Path(os.environ.get('ECHO_WORK_DIR',str(PROJECT/'work')))
 MAST='https://mast.stsci.edu/api/v0/invoke'
 DOWNLOAD='https://mast.stsci.edu/api/v0.1/Download/file/?uri='
 OSC='https://raw.githubusercontent.com/astrocatalogs/supernovae/master/output/catalog.json'
-NOTE='Every classified TNS SN with valid coordinates is matched to JWST before any redshift selection, including unknown redshifts, alongside the historical nearby Open Supernova Catalog and SIMBAD supplement. The default nearby view uses reported z < 0.02 or separately documented host evidence when the SN redshift is missing. Unknown distances remain searchable. Public JWST NIRCam/MIRI/NIRISS level-3 imaging is supplemented by calibrated level-2 images where date/filter coverage is missing. Coverage is not a confirmed SN detection.'
+NOTE='Every classified TNS SN with valid coordinates and the historical Open Supernova Catalog and SIMBAD supplements are matched to JWST before any redshift selection, including unknown redshifts. Historical candidates retain their reported classifications. The default nearby view uses reported z < 0.02 or separately documented host evidence when the SN redshift is missing. Unknown distances remain searchable. Public JWST NIRCam/MIRI/NIRISS level-3 imaging is supplemented by calibrated level-2 images where date/filter coverage is missing. Coverage is not a confirmed SN detection.'
 
 def now():return datetime.now(timezone.utc).isoformat().replace('+00:00','Z')
 def atomic(path,obj):
@@ -55,24 +55,13 @@ def refresh(credentials=None,tns_catalog=None):
  refresh_metadata(ROOT,tns_rows)
  atomic(ROOT/'catalog.json',http('GET',OSC).json())
  os.environ['ECHO_WORK_DIR']=str(ROOT)
- import normalize
- rows=json.loads((ROOT/'nearby.json').read_text())
- for sn in rows:sn['catalogue_status']=classify(sn)
- rows=[s for s in rows if s['catalogue_status']!='excluded']
- atomic(ROOT/'nearby-supernovae.json',rows)
  from mast_index import fetch as fetch_mast_index
  archive=fetch_mast_index(http,3);observations=archive['data']
  atomic(ROOT/'all-jwst-mast.json',archive)
- positions=unit([s['ra'] for s in rows],[s['dec'] for s in rows]);matches=collections.defaultdict(list)
- for o in observations:
-  if o['instrument_name'] not in ALL_IMAGING:continue
-  for i in contains(o['s_region'],positions):matches[rows[i]['name']].append(o)
- atomic(ROOT/'matches.json',dict(matches))
  query=(PROJECT/'pipeline/simbad-query.adql').read_text();(ROOT/'simbad-query.adql').write_text(query)
  from simbad_source import refresh as refresh_simbad
  refresh_simbad(ROOT,query,atomic)
- import merge_simbad
- merge_simbad.main()
+ rebuild_historical()
  import merge_tns
  merge_tns.main(tns_catalog)
  # Audit standalone calibrated level-2 images for missing date/filter coverage.
@@ -82,12 +71,28 @@ def refresh(credentials=None,tns_catalog=None):
  for level in [2,3]:
   atomic(ROOT/f'exclusive-level{level}-mast.json',fetch_mast_index(http,level,'EXCLUSIVE_ACCESS'))
 
+def rebuild_historical():
+ from normalize import main as normalize_historical
+ rows=normalize_historical(ROOT)
+ for sn in rows:sn['catalogue_status']=classify(sn)
+ rows=[s for s in rows if s['catalogue_status']!='excluded']
+ atomic(ROOT/'nearby-supernovae.json',rows)
+ matcher=FootprintMatcher(unit([s['ra'] for s in rows],[s['dec'] for s in rows]))
+ matches=collections.defaultdict(list)
+ for o in json.loads((ROOT/'all-jwst-mast.json').read_text())['data']:
+  if o['instrument_name'] not in ALL_IMAGING:continue
+  for i in matcher.contains(o['s_region']):matches[rows[i]['name']].append(o)
+ atomic(ROOT/'matches.json',dict(matches))
+ import merge_simbad
+ merge_simbad.main()
+
 def build(previous=None):
  rows=json.loads((ROOT/'nearby-current.json').read_text());matches=json.loads((ROOT/('matches-complete.json' if (ROOT/'matches-complete.json').exists() else 'matches-current.json')).read_text())
  old={o['id']:o for s in (previous or {}).get('objects',[]) for o in s['observations']}
  audit=json.loads((ROOT/'tns-audit.json').read_text())
  if audit['eligibleSn']!=audit['representedSn']:raise RuntimeError('Incomplete TNS representation')
  result={'version':1,'updatedAt':now(),'catalogueSource':'TNS + Open Supernova Catalog + SIMBAD; MAST JWST','catalogueNote':NOTE,'catalogueAudit':audit,'scanComplete':True,'scanned':len(rows),'total':len(rows),'schedule':(previous or {}).get('schedule',{'enabled':False,'time':''}),'errors':[],'objects':[]}
+ result['historicalCatalogueAudit']=json.loads((ROOT/'nearby-summary.json').read_text())
  source_status=ROOT/'simbad-status.json'
  if source_status.exists():
   result['historicalCatalogueStatus']=json.loads(source_status.read_text())
@@ -116,7 +121,7 @@ def build(previous=None):
    if sid in old and old[sid]['status'] in ('ready','outside'):
     # Recheck cutouts at least weekly to catch recalibration under the same URI.
     age=time.time()-float(old[sid].get('validatedUnix',0))
-    if age<7*86400:item.update(old[sid])
+    item.update(old[sid]);item['needsRevalidation']=age>=7*86400
    sn['observations'].append(item)
   result['objects'].append(sn)
  return result
@@ -145,6 +150,7 @@ def stamp(sn,o):
  if meta.exists():
   cached=json.loads(meta.read_text())
   if cached.get('status') in ('ready','outside') and time.time()-cached.get('validatedUnix',0)<7*86400:
+   cached['needsRevalidation']=False
    if cached.get('status')=='ready':cached.pop('error',None)
    return cached
  url=DOWNLOAD+quote(o['uri'],safe='')
@@ -161,7 +167,7 @@ def stamp(sn,o):
      dq=read_window(hdul['DQ'],cut.slices_original);full=np.ones(arr.shape,dtype=np.uint32);full[cut.slices_cutout]=dq;valid &= (full&1)==0
     cx,cy=cut.wcs.world_to_pixel(pos);ix,iy=int(round(float(cx))),int(round(float(cy)))
     if not (0<=iy<arr.shape[0] and 0<=ix<arr.shape[1] and valid[iy,ix]):
-     result={**o,'status':'outside','error':'No finite, usable science pixel at catalogue coordinate','validatedUnix':time.time()};atomic(meta,result);return result
+     result={**o,'status':'outside','needsRevalidation':False,'error':'No finite, usable science pixel at catalogue coordinate','validatedUnix':time.time()};atomic(meta,result);return result
     header=cut.wcs.to_header(relax=True)
     for key in ['BUNIT','FILTER','PUPIL','INSTRUME','TELESCOP','PIXAR_SR','PIXAR_A2','PHOTMJSR','DATE-OBS']:
      if key in sci.header:header[key]=sci.header[key]
@@ -176,7 +182,7 @@ def stamp(sn,o):
     pixels=np.uint8(np.clip(scaled*255,0,255));pixels[~valid]=0
     # FITS pixel coordinates start at lower left; display PNG origin is top left.
     Image.fromarray(np.flipud(pixels)).resize((400,400),Image.Resampling.BICUBIC).save(cache/(o['id']+'.png'))
-    result={**o,'status':'ready','center':[(float(cx)+.5)/arr.shape[1],1-(float(cy)+.5)/arr.shape[0]],'coverage':float(valid.mean()),'validatedUnix':time.time(),'png':f"/api/stamps/{o['id']}.png",'fits':f"/api/stamps/{o['id']}.fits"};result.pop('error',None)
+    result={**o,'status':'ready','needsRevalidation':False,'center':[(float(cx)+.5)/arr.shape[1],1-(float(cy)+.5)/arr.shape[0]],'coverage':float(valid.mean()),'validatedUnix':time.time(),'png':f"/api/stamps/{o['id']}.png",'fits':f"/api/stamps/{o['id']}.fits"};result.pop('error',None)
     atomic(meta,result);return result
  except Exception as exc:
   # Public URLs only; no tokens are ever in these exceptions.
@@ -187,7 +193,7 @@ def ingest(site,token,payload):
 def upload_asset(site,token,file):
  return ingest(site,token,{'action':'asset','file':file.name,'base64':base64.b64encode(file.read_bytes()).decode()})
 def main():
- p=argparse.ArgumentParser();p.add_argument('--refresh',action='store_true');p.add_argument('--rematch',action='store_true',help='Rematch the full catalogue against validated cached archive indexes');p.add_argument('--tns-catalog',type=Path);p.add_argument('--publish',action='store_true');p.add_argument('--limit',type=int,default=0);p.add_argument('--workers',type=int,default=6);p.add_argument('--local-preview',action='store_true');args=p.parse_args()
+ p=argparse.ArgumentParser();p.add_argument('--refresh',action='store_true');p.add_argument('--rematch',action='store_true',help='Rematch the full catalogue against validated cached archive indexes');p.add_argument('--tns-catalog',type=Path);p.add_argument('--publish',action='store_true');p.add_argument('--limit',type=int,default=300,help='Maximum cutouts per run; 0 processes the full queue');p.add_argument('--priority-sn',action='append',default=[]);p.add_argument('--workers',type=int,default=6);p.add_argument('--local-preview',action='store_true');args=p.parse_args()
  ROOT.mkdir(parents=True,exist_ok=True);credentials=None;previous=None
  if args.publish:
   credentials=json.loads(sys.stdin.readline());site=credentials['site'];token=credentials['token']
@@ -204,20 +210,22 @@ def main():
    fetched=datetime.fromisoformat(payload['fetchedAt'].replace('Z','+00:00'))
    age=(datetime.now(timezone.utc)-fetched).total_seconds()
    if not -3600 <= age <= 48*3600:raise RuntimeError('Cached MAST index is stale; use --refresh before rematching')
+  from merge_tns import read_snapshot
+  read_snapshot(args.tns_catalog or ROOT/'tns-public.zip')
+  rebuild_historical()
   merge_tns_main(args.tns_catalog or ROOT/'tns-public.zip');supplement_main()
  snapshot=build(previous);target=PROJECT/'data/bootstrap.json'
  from image_availability import enrich
  enrich(snapshot,previous,ROOT)
  from release_watch import apply_release_watch
  apply_release_watch(snapshot,previous,ROOT)
- tasks=[(s,o) for s in snapshot['objects'] for o in s['observations'] if o['status'] not in ('ready','outside')]
- # Distribute initial stamps across the sample before filling all bands.
- tasks.sort(key=lambda pair:(0 if pair[0]['name'] in ('SN2023ixf','SN2004et','SN2017eaw','SN1987A') else 1,pair[1]['start']))
- if args.limit:tasks=tasks[:args.limit]
+ from cutout_queue import select_tasks, audit as queue_audit
+ tasks=select_tasks(snapshot,args.limit,args.priority_sn)
  new_assets=[]
  def persist():
   from host_distances import audit_unknown
   snapshot['updatedAt']=now();snapshot['unknownRedshiftAudit']=audit_unknown(snapshot)
+  snapshot['cutoutQueue']=queue_audit(snapshot,args.limit)
   atomic(ROOT/'unknown-redshift-audit.json',snapshot['unknownRedshiftAudit'])
   atomic(ROOT/'snapshot.json',snapshot)
   if args.local_preview:
@@ -233,7 +241,9 @@ def main():
  with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
   futures={pool.submit(stamp,s,o):(s,o) for s,o in tasks}
   for n,future in enumerate(concurrent.futures.as_completed(futures),1):
-   s,o=futures[future];result=future.result();o.update(result)
+   s,o=futures[future];result=future.result()
+   if o['status']=='ready' and result['status']=='error':o['revalidationError']=result.get('error','Revalidation failed')
+   else:o.update(result)
    if o['status']=='ready':new_assets.extend([ROOT/'stamps'/(o['id']+'.png'),ROOT/'stamps'/(o['id']+'.fits')])
    if n%20==0 or n==len(tasks):persist();print('Cutouts',n,'/',len(tasks),'ready',sum(o['status']=='ready' for s in snapshot['objects'] for o in s['observations']),flush=True)
  from color_images import add_composites

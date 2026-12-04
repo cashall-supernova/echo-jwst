@@ -203,13 +203,16 @@ def export(cache, out, access=HISS_CREDENTIALS, hiss_index=None, schedule=None):
     salt, key = derive(*login(access))
     data_dir = out / 'data'
     data_dir.mkdir(exist_ok=True)
+    archive_dir = out / 'archive-data'
+    archive_dir.mkdir(exist_ok=True)
     def write(raw, path, mime):
         encrypted = seal(raw, path, key)
         filename = hashlib.sha256(encrypted).hexdigest() + '.bin'
-        target = data_dir / filename
+        directory = archive_dir if path in assets else data_dir
+        target = directory / filename
         if not target.exists():
             target.write_bytes(encrypted)
-        return {'file': 'data/' + filename, 'type': mime}
+        return {'file': directory.name + '/' + filename, 'type': mime}
     resources = {}
     def process(item):
         path, (file, mime) = item
@@ -238,10 +241,12 @@ def export(cache, out, access=HISS_CREDENTIALS, hiss_index=None, schedule=None):
     (out / 'robots.txt').write_text('User-agent: *\nDisallow: /\n')
     shutil.copyfile(PROJECT / 'public/favicon.svg', out / 'favicon.svg')
     referenced = {entry['file'], *(v['file'] for v in resources.values())}
-    for file in data_dir.glob('*.bin'):
-        if 'data/' + file.name not in referenced:
-            file.unlink()  # disposable output only; never remove source/cache files
-    total = sum(p.stat().st_size for p in out.rglob('*') if p.is_file())
+    for directory in (data_dir,archive_dir):
+        for file in directory.glob('*.bin'):
+            if directory.name + '/' + file.name not in referenced:
+                file.unlink()  # disposable output only; never remove source/cache files
+    archive_bytes = sum(p.stat().st_size for p in archive_dir.glob('*.bin'))
+    total = sum(p.stat().st_size for p in out.rglob('*') if p.is_file()) - archive_bytes
     if total > MAX_SITE_BYTES:
         raise ValueError('Encrypted output exceeds the GitHub Pages size budget; publication stopped')
     # Verify every encrypted output using the existing team key before any push.
@@ -253,11 +258,11 @@ def export(cache, out, access=HISS_CREDENTIALS, hiss_index=None, schedule=None):
                 verify_preview(raw, original)
             elif hashlib.sha256(raw).digest() != hashlib.sha256(original).digest():
                 raise ValueError('Encrypted asset round-trip mismatch')
-    save(cache / 'github-export.json', {'builtAt': manifest['updatedAt'], 'bytes': total,
+    save(cache / 'github-export.json', {'builtAt': manifest['updatedAt'], 'bytes': total, 'archiveBytes':archive_bytes,
          'resources': len(resources), 'objects': len(catalogs['catalog']['objects']),
          'spectralObjects': len(catalogs['spectra']['objects']), 'sharedObjects': len(cross['links'])})
     save(Path(access).parent / 'echo-availability.json', {'updatedAt': cross['updatedAt'], 'available': available})
-    print(f'Validated {len(resources)} encrypted resources; {total / 1e6:.1f} MB.', flush=True)
+    print(f'Validated {len(resources)} encrypted resources; Pages {total / 1e6:.1f} MB, encrypted archive {archive_bytes / 1e6:.1f} MB.', flush=True)
     return lock
 
 
