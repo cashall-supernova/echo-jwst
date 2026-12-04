@@ -13,6 +13,8 @@ def canon(name):
  # Only recognized transient identifiers are used for identity matching.
  if re.match(r'^(?:sn\d{3,4}|at\d{4}|asassn-|ptf\d|iptf\d|ztf\d|gaia\d|psnj|ps1-|masterotj|spirits\d)',s):return s
  return None
+def primary(name):
+ return 'primary:'+re.sub(r'\s+','',str(name)).lower()
 def main():
  old=json.loads((ROOT/'nearby-supernovae.json').read_text())
  payload=json.loads((ROOT/'simbad-nearby.json').read_text())
@@ -23,6 +25,7 @@ def main():
  remote=[dict(zip(keys,x)) for x in payload['data']]
  current=list(old);names=collections.defaultdict(set)
  for i,sn in enumerate(current):
+  names[primary(sn['name'])].add(i)
   for n in [sn['name']]+sn['aliases']:
    n=canon(n)
    if n:names[n].add(i)
@@ -38,7 +41,7 @@ def main():
   except (ValueError,TypeError):z=None
   if z is not None and (not math.isfinite(z) or z<=-1):z=None
   aliases=list(dict.fromkeys([row['main_id']]+str(row.get('ids') or '').split('|')))
-  matches=set()
+  matches=set(names.get(primary(row['main_id']),set()))
   for a in aliases:
    key=canon(a)
    if key:matches.update(names.get(key,set()))
@@ -62,6 +65,7 @@ def main():
   refs=[x for x in rawrefs if re.match(r'^\d{4}',x)]
   sn={'name':preferred,'ra':ra,'dec':dec,'redshift':z,'redshifts':([{'value':z,'kind':'SIMBAD '+str(row.get('rvz_type') or 'unspecified')}] if z is not None else []),'redshift_kind':row.get('rvz_type'),'redshift_boundary_conflict':False,'aliases':aliases,'types':['SN'],'hosts':[],'discovery_dates':[],'coordinate_candidates':{'ra':[str(ra)],'dec':[str(dec)]},'references':refs,'reference_labels':rawrefs,'reference_urls':(['https://www.wis-tns.org/object/'+preferred.removeprefix('SN')] if 'url:TNS' in rawrefs and preferred.startswith('SN') else []),'catalogue_status':'classified','simbad_object_type':row['otype'],'classification_note':'SIMBAD classifies the object as a supernova (SN*); no spectroscopic subtype inferred.','provenance':{'catalogue':'SIMBAD','source_url':SOURCE,'record_name':row['main_id'],'query':QUERY,'retrieved_at':retrieved_at,'source_modified_at':None,'coordinate_bibcode':row.get('coo_bibcode'),'redshift_bibcode':row.get('rvz_bibcode'),'redshift_quality':row.get('rvz_qual'),'note':'Public SIMBAD TAP snapshot. Source modification timestamp unavailable; subtype, host and discovery date not inferred.'}}
   i=len(current);current.append(sn);added.append(sn)
+  names[primary(preferred)].add(i)
   pending.append(vec)
   if len(pending)>=512:
    xyz=np.vstack([xyz,np.asarray(pending)]);tree=cKDTree(xyz);pending=[]

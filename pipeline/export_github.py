@@ -159,6 +159,8 @@ def validate_catalogs(catalogs):
     audit = c['catalogueAudit']
     if not c['scanComplete'] or audit['eligibleSn'] != audit['representedSn'] or c['total'] != len(c['objects']):
         raise ValueError('Incomplete imaging catalogue; publication stopped')
+    if len({o['name'] for o in c['objects']})!=len(c['objects']):
+        raise ValueError('Duplicate imaging catalogue identities; publication stopped')
     if audit.get('selectionVersion') == 2:
         if audit['classifiedSn'] != audit['indexedTnsSn'] + len(audit['missingCoordinates']):
             raise ValueError('Incomplete all-redshift TNS audit')
