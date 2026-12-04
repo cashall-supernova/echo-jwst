@@ -14,7 +14,7 @@ class IndependentRefreshTests(unittest.TestCase):
         (self.root/'spectra').mkdir()
         self.old={'updatedAt':'2026-11-30T16:00:00Z','objects':[{'spectra':[{'status':'ready'}]}],'audit':{'readySpectra':1}}
         (self.root/'spectra/snapshot.json').write_text(json.dumps(self.old))
-        image={'scanComplete':True,'total':1,'objects':[{}],'catalogueAudit':{'eligibleSn':1,'representedSn':1}}
+        image={'scanComplete':True,'total':1,'objects':[{'name':'SN1999gu'}],'catalogueAudit':{'eligibleSn':1,'representedSn':1}}
         (self.root/'snapshot.json').write_text(json.dumps(image))
     def tearDown(self):self.tmp.cleanup()
     def test_spectra_timeout_retains_verified_data_and_marks_its_real_age(self):

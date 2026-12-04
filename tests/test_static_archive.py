@@ -5,10 +5,16 @@ import tempfile
 import unittest
 from cryptography.exceptions import InvalidTag
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pipeline'))
-from export_github import derive, seal, unseal, files_for, pack_fits, unpack_fits, client_build, preview_bytes, verify_preview
+from export_github import derive, seal, unseal, files_for, pack_fits, unpack_fits, client_build, preview_bytes, verify_preview, validate_catalogs
 
 
 class StaticArchiveTests(unittest.TestCase):
+    def test_duplicate_object_names_stop_publication(self):
+        catalog={'scanComplete':True,'total':2,'objects':[{'name':'SN1999gu'},{'name':'SN1999gu'}],
+                 'catalogueAudit':{'eligibleSn':0,'representedSn':0}}
+        with self.assertRaisesRegex(ValueError,'Duplicate imaging catalogue identities'):
+            validate_catalogs({'catalog':catalog,'spectra':{}})
+
     def test_lossless_preview_preserves_pixels_alpha_and_colour_profile(self):
         import io
         from PIL import Image
