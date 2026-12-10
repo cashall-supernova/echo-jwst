@@ -3,7 +3,7 @@
 Independent offset-page requests can receive different row orderings. Counting
 rows alone then hides duplicates and missing observations. A single result avoids
 that failure; the archive's advertised count and unique IDs are both checked.
-Large level-2 indexes use one complete ID list, then bounded ID ranges whose
+Image indexes use one complete ID list, then bounded ID ranges whose
 returned sets must exactly match that list. No offset pagination is used.
 """
 import concurrent.futures
@@ -47,11 +47,11 @@ def query(http, filters, columns=COLUMNS, batch=False):
     return result
 
 
-def fetch_batches(http, filters, batch_size=500):
+def fetch_batches(http, filters, batch_size=500, allow_empty=False):
     index = query(http, filters, 'obsid')
-    identifiers = sorted(int(row['obsid']) for row in validate(index))
+    identifiers = sorted(int(row['obsid']) for row in validate(index, allow_empty=allow_empty))
     groups = [identifiers[i:i + batch_size] for i in range(0, len(identifiers), batch_size)]
-    print('MAST calibrated-image index:', len(identifiers), 'IDs;', len(groups), 'metadata batches', flush=True)
+    print('MAST image index:', len(identifiers), 'IDs;', len(groups), 'metadata batches', flush=True)
 
     def fetch_group(group):
         subset = filters + [{'paramName': 'obsid', 'values': [{'min': group[0], 'max': group[-1]}]}]
@@ -74,7 +74,7 @@ def fetch_batches(http, filters, batch_size=500):
             if i % 10 == 0 or i == len(groups):
                 print('MAST calibrated-image metadata', i, '/', len(groups), flush=True)
     result = {'status': 'COMPLETE', 'paging': {'rowsFiltered': len(identifiers), 'pagesFiltered': 1}, 'data': rows}
-    validate(result)
+    validate(result, allow_empty=allow_empty)
     return result
 
 
@@ -86,12 +86,11 @@ def fetch(http, level, rights='PUBLIC'):
                {'paramName': 'calib_level', 'values': [{'min': level, 'max': level}]},
                {'paramName': 'dataRights', 'values': [rights]}]
     print('Fetching MAST', rights, 'level', level, flush=True)
-    batched = level == 2 and rights == 'PUBLIC'
-    result = fetch_batches(http, filters) if batched else query(http, filters)
+    result = fetch_batches(http, filters, allow_empty=rights=='EXCLUSIVE_ACCESS')
     rows = validate(result, allow_empty=rights=='EXCLUSIVE_ACCESS')
     if any(row.get('dataRights') != rights for row in rows):
         raise RuntimeError('MAST access filter mismatch; publication aborted')
     print('MAST', rights, 'level', level, ':', len(rows), 'unique observations; full result verified', flush=True)
     return {'status': 'COMPLETE', 'paging': result['paging'], 'data': rows, 'dataRights':rights,
-            'retrieval': 'complete-id-index-and-verified-batches' if batched else 'single-complete-result',
+            'retrieval': 'complete-id-index-and-verified-batches',
             'fetchedAt':datetime.now(timezone.utc).isoformat().replace('+00:00','Z')}

@@ -5,10 +5,25 @@ import requests
 from unittest.mock import Mock, patch
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pipeline'))
-from mast_index import validate, fetch_batches, query
+from mast_index import validate, fetch_batches, query, fetch
 
 
 class MastIndexTests(unittest.TestCase):
+    def test_level_three_uses_complete_id_index_before_bounded_metadata(self):
+        calls=[];normal=self.batch_http(list(range(601)))
+        def http(*args,**kwargs):
+            calls.append(json.loads(kwargs['data']['request'])['params'])
+            return normal(*args,**kwargs)
+        result=fetch(http,3)
+        self.assertEqual(len(result['data']),601)
+        self.assertEqual(calls[0]['columns'],'obsid')
+        self.assertTrue(all(q['filters'][-1]['paramName']=='obsid' for q in calls[1:]))
+        self.assertEqual(result['retrieval'],'complete-id-index-and-verified-batches')
+
+    def test_empty_restricted_index_is_valid_but_empty_public_index_is_not(self):
+        self.assertEqual(fetch(self.batch_http([]),3,'EXCLUSIVE_ACCESS')['data'],[])
+        with self.assertRaisesRegex(RuntimeError,'empty'):fetch(self.batch_http([]),3)
+
     def test_fresh_query_clears_completed_cache_only_once(self):
         responses = [Mock(), Mock()]
         responses[0].json.return_value = {'status': 'EXECUTING'}

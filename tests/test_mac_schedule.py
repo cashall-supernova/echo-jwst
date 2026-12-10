@@ -33,10 +33,18 @@ class MacScheduleTests(unittest.TestCase):
         for value in (None, 'invalid', '2026-11-30T18:00:00', '2026-12-01T18:00:00Z'):
             self.assertTrue(self.due([value] * 3, '2026-11-30T09:35:00-10:00'))
 
-    def test_github_schedule_runs_at_login_and_six_am(self):
+    def test_hourly_retry_after_failed_morning_run(self):
+        self.assertTrue(self.due(['2026-11-29T16:34:24Z']*3,'2026-11-30T07:00:00-10:00'))
+
+    def test_verified_spectral_fallback_is_attempted_once_each_day(self):
+        dates=['2026-11-30T16:34:24Z','2026-11-30T16:20:24Z','2026-11-29T16:34:24Z']
+        self.assertFalse(refresh_due(*dates,current=datetime.fromisoformat('2026-11-30T07:00:00-10:00'),spectra_checked_at='2026-11-30T16:30:24Z'))
+        self.assertTrue(refresh_due(*dates,current=datetime.fromisoformat('2026-12-01T06:00:00-10:00'),spectra_checked_at='2026-11-30T16:30:24Z'))
+
+    def test_github_schedule_checks_hourly_and_at_login(self):
         job = definition('github')
         self.assertTrue(job['RunAtLoad'])
-        self.assertEqual(job['StartCalendarInterval'], {'Hour': 6, 'Minute': 0})
+        self.assertEqual(job['StartCalendarInterval'], {'Minute': 0})
         self.assertIn('--scheduled', job['ProgramArguments'])
 
 

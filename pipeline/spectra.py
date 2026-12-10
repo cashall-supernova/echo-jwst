@@ -158,13 +158,42 @@ def crossmatch(objects, archives):
             if prior is None or row['dataproduct_type']=='spectrum': matches[i][key]={**row,'nameMatched':i in exact and len(exact)==1,'footprintMatched':i in footprint_ids}
     return matches, missing
 
-def fetch_products(obsid):
-    q={'service':'Mast.Caom.Products','params':{'obsid':str(obsid)},'format':'json','pagesize':500000,'page':1,'clearcache':True}
-    r=http('POST',MAST,data={'request':json.dumps(q)}).json()
+def fetch_products(obsid, deadline=None):
+    deadline = deadline if deadline is not None else time.monotonic()+120
+    remaining=deadline-time.monotonic()
+    if remaining<=0:raise requests.Timeout('Spectral product lookup deadline exceeded')
+    q={'service':'Mast.Caom.Products','params':{'obsid':str(obsid)},'format':'json','pagesize':500000,'page':1,'timeout':10,'clearcache':True}
+    try:
+        while True:
+            remaining=deadline-time.monotonic()
+            if remaining<=0:raise requests.Timeout('Spectral product lookup deadline exceeded')
+            r=http('POST',MAST,data={'request':json.dumps(q)},timeout=(min(10,remaining),min(30,remaining)),attempts=1).json()
+            q['clearcache']=False
+            if r.get('status')!='EXECUTING':break
+            time.sleep(min(1,remaining))
+    except requests.RequestException:
+        ids=str(obsid).split(',')
+        if len(ids)==1:raise
+        middle=len(ids)//2
+        print('Spectral product request stalled; splitting',len(ids),'IDs',flush=True)
+        return fetch_products(','.join(ids[:middle]),deadline)+fetch_products(','.join(ids[middle:]),deadline)
     if r.get('status')!='COMPLETE': raise RuntimeError('Spectral product listing failed')
     rows=r.get('data',[]); p=r.get('paging',{})
     if p.get('rowsFiltered',len(rows))!=len(rows) or int(p.get('pagesFiltered',1))!=1: raise RuntimeError('Truncated product list')
     return [x for x in rows if x.get('dataRights')=='PUBLIC' and re.search(r'_(?:x1d|c1d)\.fits$',x.get('dataURI','')) and x.get('productType')=='SCIENCE']
+
+def product_batches(ids,batch_size=10,workers=3):
+    batches=[','.join(ids[i:i+batch_size]) for i in range(0,len(ids),batch_size)]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures=[pool.submit(fetch_products,batch) for batch in batches]
+        try:
+            for i,future in enumerate(concurrent.futures.as_completed(futures),1):
+                products=future.result()
+                print('Spectral product batches',i,'/',len(batches),flush=True)
+                yield products
+        finally:
+            # Do not keep launching every queued request after one fatal failure.
+            for future in futures:future.cancel()
 
 def separation(ra,dec,sn):
     a=unit([ra],[dec])[0];b=unit([sn['ra']],[sn['dec']])[0]
@@ -249,7 +278,7 @@ def materialize(sn,o,p,root):
     except Exception as e:record['reason']=f'{type(e).__name__}: {str(e)[:220]}'
     return record
 
-def run(root,tns_path,historical_path,credentials=None,refresh=True,workers=6,previous=None):
+def run(root,tns_path,historical_path,credentials=None,refresh=True,workers=6,previous=None,refresh_products=None):
     if credentials and credentials.get('updater_token'):os.environ['ECHO_UPDATER_TOKEN']=credentials['updater_token']
     root=Path(root)
     for d in ['fits','assets']: (root/d).mkdir(parents=True,exist_ok=True)
@@ -273,16 +302,14 @@ def run(root,tns_path,historical_path,credentials=None,refresh=True,workers=6,pr
     audit['missingFootprints']=len(missing)
     obs={str(o['obsid']):o for group in matches.values() for o in group.values() if o['dataRights']=='PUBLIC'}
     product_map_path=root/'product-map.json'
-    if refresh or not product_map_path.exists():
-        ids=sorted(obs); batches=[','.join(ids[i:i+40]) for i in range(0,len(ids),40)]; product_map=collections.defaultdict(dict)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers,6)) as pool:
-            for i,products in enumerate(pool.map(fetch_products,batches),1):
-                for p in products:
-                    # Related exposures and other slits are not automatically
-                    # promoted to the matched observation's source or epoch.
-                    key=str(p['obsID'])
-                    if key in obs:product_map[key][p['dataURI']]=p
-                print('Spectral product batches',i,'/',len(batches),flush=True)
+    if (refresh if refresh_products is None else refresh_products) or not product_map_path.exists():
+        product_map=collections.defaultdict(dict)
+        for products in product_batches(sorted(obs),workers=min(workers,3)):
+            for p in products:
+                # Related exposures and other slits are not automatically
+                # promoted to the matched observation's source or epoch.
+                key=str(p['obsID'])
+                if key in obs:product_map[key][p['dataURI']]=p
         product_map={k:list(v.values()) for k,v in product_map.items()};atomic(product_map_path,product_map)
     else:product_map=json.loads(product_map_path.read_text())
     checked=now();old_sn={s['name']:s for s in (previous or {}).get('objects',[])};output=[];tasks=[]

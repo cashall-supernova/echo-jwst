@@ -23,12 +23,12 @@ def catalogs(cache):
     return {'catalog':read(cache/'snapshot.json'),'spectra':read(cache/'spectra/snapshot.json')}
 
 
-def scan_spectra(cache):
+def scan_spectra(cache,refresh=True,refresh_products=None):
     """An archive outage must not hold back a completed imaging refresh."""
     from spectra import run
     previous=read(cache/'spectra/snapshot.json')
     try:
-        run(cache/'spectra',cache/'tns-public.zip',cache/'catalog.json',refresh=True,workers=6)
+        run(cache/'spectra',cache/'tns-public.zip',cache/'catalog.json',refresh=refresh,workers=6,refresh_products=refresh_products)
         return True
     except (requests.RequestException, RuntimeError) as error:
         # A fallback is only allowed when a complete previous catalogue exists.
@@ -61,9 +61,13 @@ def main():
         cache=LOCAL/'cache';cache.mkdir(exist_ok=True)
         if args.scheduled and not args.export_only:
             from mac_schedule import refresh_due
+            spectral_status=read(cache/'spectra/refresh-status.json')
+            spectral_date=read(cache/'spectra/snapshot.json').get('updatedAt')
+            checked=(spectral_status.get('checkedAt') if spectral_status.get('status')=='cached'
+                     and spectral_status.get('dataUpdatedAt')==spectral_date else None)
             if not refresh_due(read(LOCAL/'github-publication.json').get('published_at'),
                                read(cache/'snapshot.json').get('updatedAt'),
-                               read(cache/'spectra/snapshot.json').get('updatedAt')):
+                               spectral_date,spectra_checked_at=checked):
                 print('The latest daily ECHO refresh is already published; skipped.')
                 return 0
         os.environ['ECHO_WORK_DIR']=str(cache)
