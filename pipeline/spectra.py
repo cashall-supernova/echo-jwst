@@ -4,7 +4,7 @@ Only PUBLIC products are downloaded. A field footprint is never sufficient to
 label a spectrum as the SN: extracted-source coordinates must agree within 1″.
 Named single-target spectra without source coordinates are labelled separately.
 """
-import argparse, collections, concurrent.futures, hashlib, html, io, json, math, os, re, sys, time
+import argparse, collections, concurrent.futures, hashlib, html, io, json, math, os, re, shutil, sys, time
 from pathlib import Path
 from urllib.parse import quote
 import numpy as np
@@ -159,7 +159,7 @@ def crossmatch(objects, archives):
     return matches, missing
 
 def fetch_products(obsid, deadline=None):
-    deadline = deadline if deadline is not None else time.monotonic()+120
+    deadline = deadline if deadline is not None else time.monotonic()+300
     remaining=deadline-time.monotonic()
     if remaining<=0:raise requests.Timeout('Spectral product lookup deadline exceeded')
     q={'service':'Mast.Caom.Products','params':{'obsid':str(obsid)},'format':'json','pagesize':500000,'page':1,'timeout':10,'clearcache':True}
@@ -167,7 +167,10 @@ def fetch_products(obsid, deadline=None):
         while True:
             remaining=deadline-time.monotonic()
             if remaining<=0:raise requests.Timeout('Spectral product lookup deadline exceeded')
-            r=http('POST',MAST,data={'request':json.dumps(q)},timeout=(min(10,remaining),min(30,remaining)),attempts=1).json()
+            # Large related-product lists can take over two minutes to respond,
+            # even for only ten IDs. Keep the whole lookup bounded, but do not
+            # abandon a healthy archive response after only ninety seconds.
+            r=http('POST',MAST,data={'request':json.dumps(q)},timeout=(min(10,remaining),min(240,remaining)),attempts=1).json()
             q['clearcache']=False
             if r.get('status')!='EXECUTING':break
             time.sleep(min(1,remaining))
@@ -182,18 +185,71 @@ def fetch_products(obsid, deadline=None):
     if p.get('rowsFiltered',len(rows))!=len(rows) or int(p.get('pagesFiltered',1))!=1: raise RuntimeError('Truncated product list')
     return [x for x in rows if x.get('dataRights')=='PUBLIC' and re.search(r'_(?:x1d|c1d)\.fits$',x.get('dataURI','')) and x.get('productType')=='SCIENCE']
 
-def product_batches(ids,batch_size=10,workers=3):
-    batches=[','.join(ids[i:i+batch_size]) for i in range(0,len(ids),batch_size)]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures=[pool.submit(fetch_products,batch) for batch in batches]
+def product_batches(ids,batch_size=10,workers=3,checkpoint_dir=None):
+    batches=[ids[i:i+batch_size] for i in range(0,len(ids),batch_size)]
+    directory=Path(checkpoint_dir) if checkpoint_dir is not None else None
+    permitted=set(ids)
+    if directory is not None:directory.mkdir(parents=True,exist_ok=True)
+    def cache_path(batch):
+        return directory/(hashlib.sha256(','.join(batch).encode()).hexdigest()+'.json')
+    def cached(batch):
+        if directory is None:return None
+        path=cache_path(batch)
         try:
-            for i,future in enumerate(concurrent.futures.as_completed(futures),1):
-                products=future.result()
-                print('Spectral product batches',i,'/',len(batches),flush=True)
+            value=json.loads(path.read_text())
+            if value.get('version')!=1 or value.get('ids')!=batch or not 0<=time.time()-value['verifiedAt']<6*3600:return None
+            products=value['products']
+            if not isinstance(products,list) or any(not isinstance(p,dict) or str(p.get('obsID')) not in permitted
+                or p.get('dataRights')!='PUBLIC' or p.get('productType')!='SCIENCE'
+                or not re.fullmatch(r'mast:JWST/product/[a-zA-Z0-9_.-]+_(?:x1d|c1d)\.fits',p.get('dataURI','')) for p in products):return None
+            return products
+        except (OSError,ValueError,TypeError,KeyError):return None
+    def fetch_batch(batch,small=False):
+        saved=cached(batch)
+        if saved is not None:return saved
+        parts=([batch[i:i+2] for i in range(0,len(batch),2)] if len(batch)>2 else [[identifier] for identifier in batch])
+        if len(batch)>1 and (small or any(cached(part) is not None for part in parts)):
+            products=[p for part in parts for p in fetch_batch(part,small=True)]
+        else:products=fetch_products(','.join(batch))
+        if directory is not None:
+            # The consumer keeps only products of matched observations too.
+            # Do not checkpoint unrelated slits/exposures returned by MAST.
+            products=[p for p in products if str(p['obsID']) in permitted]
+            atomic(cache_path(batch),{'version':1,'ids':batch,'verifiedAt':time.time(),'products':products})
+        return products
+    restored=sum(cached(batch) is not None for batch in batches) if directory is not None else 0
+    if restored:print('Resuming',restored,'verified spectral product batches from this metadata scan',flush=True)
+    failed=[];complete=0;retries={};retry_errors=[]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures={pool.submit(fetch_batch,batch):batch for batch in batches}
+        try:
+            for future in concurrent.futures.as_completed(futures):
+                try:products=future.result()
+                except requests.RequestException as error:
+                    batch=futures[future];failed.append(batch)
+                    print('Deferring spectral product batch',batch[0],batch[-1],type(error).__name__,flush=True)
+                    # The existing queue finishes first; retries use the same
+                    # worker limit instead of serializing every slow group.
+                    retries[pool.submit(fetch_batch,batch,True)]=batch
+                    continue
+                complete+=1
+                print('Spectral product batches',complete,'/',len(batches),flush=True)
                 yield products
+            if failed:
+                print('Retrying',len(failed),'failed spectral product batches one observation at a time',flush=True)
+            for future in concurrent.futures.as_completed(retries):
+                try:products=future.result()
+                except requests.RequestException as error:
+                    retry_errors.append(error)
+                    continue
+                complete+=1
+                print('Spectral product batches',complete,'/',len(batches),flush=True)
+                yield products
+            if retry_errors:raise retry_errors[0]
         finally:
-            # Do not keep launching every queued request after one fatal failure.
-            for future in futures:future.cancel()
+            # Invalid or incomplete responses remain fatal; transient network
+            # failures are retried after the other batches have completed.
+            for future in [*futures,*retries]:future.cancel()
 
 def separation(ra,dec,sn):
     a=unit([ra],[dec])[0];b=unit([sn['ra']],[sn['dec']])[0]
@@ -304,13 +360,18 @@ def run(root,tns_path,historical_path,credentials=None,refresh=True,workers=6,pr
     product_map_path=root/'product-map.json'
     if (refresh if refresh_products is None else refresh_products) or not product_map_path.exists():
         product_map=collections.defaultdict(dict)
-        for products in product_batches(sorted(obs),workers=min(workers,3)):
+        query_context=json.dumps({'version':1,'ids':sorted(obs),'metadata':{rights:data[1] for rights,data in archives.items()}},sort_keys=True)
+        checkpoint_dir=root/'product-queries'/hashlib.sha256(query_context.encode()).hexdigest()[:24]
+        for products in product_batches(sorted(obs),workers=min(workers,3),checkpoint_dir=checkpoint_dir):
             for p in products:
                 # Related exposures and other slits are not automatically
                 # promoted to the matched observation's source or epoch.
                 key=str(p['obsID'])
                 if key in obs:product_map[key][p['dataURI']]=p
         product_map={k:list(v.values()) for k,v in product_map.items()};atomic(product_map_path,product_map)
+        # A later fresh product scan must query again. Only interrupted scans
+        # can reuse checkpoints tied to these exact metadata timestamps/IDs.
+        shutil.rmtree(checkpoint_dir)
     else:product_map=json.loads(product_map_path.read_text())
     checked=now();old_sn={s['name']:s for s in (previous or {}).get('objects',[])};output=[];tasks=[]
     for i,group in matches.items():
